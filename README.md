@@ -464,6 +464,26 @@ spec/
                                     #   SPA+PG, Monolith+PG
 ```
 
+### RuboCop (code style)
+
+RuboCop is configured to lint only the spec files and project Gemfile. Template files (`rails_template.rb`, `template/*.rb`) and wrapper scripts (`create_app.rb`, `create_app.sh`) are excluded because they use Thor DSL and polyglot syntax that RuboCop can't parse.
+
+```bash
+bundle exec rubocop
+```
+
+Auto-fix safe offenses:
+
+```bash
+bundle exec rubocop -a
+```
+
+Auto-fix all offenses (review changes):
+
+```bash
+bundle exec rubocop -A
+```
+
 ## Prerequisites
 
 - **Ruby** (any recent version — detected automatically)

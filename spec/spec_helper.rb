@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-TEMPLATE_ROOT = File.expand_path("..", __dir__)
+TEMPLATE_ROOT = File.expand_path('..', __dir__)
 
 RSpec.configure do |config|
   config.expect_with :rspec do |expectations|
