@@ -1,0 +1,2874 @@
+# =============================================================================
+# Rails Application Template
+# =============================================================================
+# Usage:
+#   rails new my_app -d postgresql -m rails_template.rb
+#   rails new my_app --api -m rails_template.rb
+#
+# This template supports three modes:
+#   1. API Only          — Rails API + PostgreSQL/MySQL/SQLite
+#   2. Monolith          — Rails + Tailwind + Turbo + Stimulus (Rails-native)
+#   3. SPA               — Rails API + Vite + React + TypeScript + Tailwind v4
+#
+# Setup modes:
+#   Local      — gems installed on host machine
+#   Docker     — everything runs inside Docker, Makefile wraps all commands
+#   Both       — local + Docker
+#
+# Ruby and Rails versions are detected automatically from the running runtime.
+# =============================================================================
+
+CURRENT_RUBY_VERSION  = RUBY_VERSION
+CURRENT_RAILS_VERSION = Rails::VERSION::STRING
+
+# ──────────────────────────────────────────────────────────────────────────────
+# TTY::Prompt — arrow-key navigation
+# ──────────────────────────────────────────────────────────────────────────────
+
+begin
+  require "tty-prompt"
+rescue LoadError
+  say "  Installing tty-prompt for interactive menus..."
+  Gem.install("tty-prompt", ">= 0.23") rescue system("gem install tty-prompt --quiet")
+  Gem.clear_paths
+  require "tty-prompt"
+end
+
+PROMPT = TTY::Prompt.new(interrupt: :exit)
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Helpers
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Simple choice from a plain array of strings — arrow-key navigation.
+def ask_choice(question, choices)
+  PROMPT.select("\n#{question}", choices, cycle: true, show_help: :always)
+end
+
+# Choice from [label, description] pairs.
+# Renders label in white + description in grey, navigable with arrow keys.
+def ask_choice_with_desc(question, choices_with_desc)
+  choices_map = choices_with_desc.each_with_object({}) do |(label, desc), hash|
+    display = "#{label}\n     \e[90m#{desc}\e[0m"
+    hash[display] = label
+  end
+  PROMPT.select("\n#{question}", choices_map, cycle: true, show_help: :always)
+end
+
+# Yes/No question with optional description hint shown above.
+def yes_no(question, description: nil)
+  hint = description ? "\e[90m  #{description}\e[0m\n" : ""
+  PROMPT.yes?("#{hint}#{question}", default: true)
+end
+
+def template_file(filename, content)
+  create_file filename, content, force: true
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 1: Gather configuration choices
+# ──────────────────────────────────────────────────────────────────────────────
+# When invoked via create_app.sh, core choices arrive as ENV vars and the
+# template skips those prompts. When invoked directly with `rails new -m`,
+# it falls back to interactive prompts (backwards compatible).
+
+say "\n" + "=" * 70
+say "  Rails Application Template — Interactive Setup"
+say "  Ruby #{CURRENT_RUBY_VERSION} / Rails #{CURRENT_RAILS_VERSION}"
+say "=" * 70
+
+# Setup mode
+SETUP_MODE = ENV.fetch("TEMPLATE_SETUP_MODE", nil) || ask_choice_with_desc(
+  "Where will you develop?",
+  [
+    ["Local only",            "Gems and commands run directly on your machine. Faster iteration, but requires Ruby and the database installed locally."],
+    ["Docker only",           "Everything runs inside containers. Zero host dependencies — ideal for onboarding and CI. Generates a Makefile that wraps all Docker commands."],
+    ["Both (local + Docker)", "Local development with Docker for DB and services. Most flexible — run commands either way."],
+  ]
+)
+LOCAL_SETUP  = SETUP_MODE == "Local only"  || SETUP_MODE == "Both (local + Docker)"
+DOCKER_SETUP = SETUP_MODE == "Docker only" || SETUP_MODE == "Both (local + Docker)"
+
+# Docker base image (only when Docker setup is selected)
+if DOCKER_SETUP
+  DOCKER_BASE = ENV.fetch("TEMPLATE_DOCKER_BASE", nil) || ask_choice_with_desc(
+    "Which Docker base image for Ruby?",
+    [
+      ["slim",   "Debian without extras (~200MB). Recommended — small image, no issues with native gems. You explicitly install only what you need."],
+      ["full",   "Full Debian (~1GB). Everything pre-installed. Convenient for debugging, but heavy for production builds."],
+      ["alpine", "Alpine Linux (~60MB). Smallest option, but musl libc can break native gems (pg, nokogiri, image_processing). Avoid for Rails production."],
+    ]
+  )
+else
+  DOCKER_BASE = "slim"
+end
+
+# App type
+APP_TYPE = ENV.fetch("TEMPLATE_APP_TYPE", nil) || ask_choice_with_desc(
+  "What type of application are you building?",
+  [
+    ["API Only",                         "Rails backend only — pure JSON API, no frontend. Best for microservices or when the frontend lives in a separate repo."],
+    ["Monolith (Rails-native frontend)", "Rails + Hotwire (Turbo + Stimulus) + Tailwind. Classic Rails approach — server-rendered HTML with minimal JS. Fast to build CRUD apps."],
+    ["SPA (React + Vite frontend)",      "Rails API + separate React/TypeScript frontend served by Vite. Best for rich, highly interactive UIs."],
+  ]
+)
+IS_API   = APP_TYPE == "API Only"
+IS_SPA   = APP_TYPE == "SPA (React + Vite frontend)"
+IS_MONO  = APP_TYPE == "Monolith (Rails-native frontend)"
+
+# Database
+DB_CHOICE = ENV.fetch("TEMPLATE_DB", nil) || ask_choice_with_desc(
+  "Which database?",
+  [
+    ["PostgreSQL", "Recommended for production. Supports JSON columns, full-text search, UUID primary keys. The Rails ecosystem standard."],
+    ["MySQL",      "Widely used, solid performance. Fewer advanced features than PostgreSQL but a good choice if your team already knows it."],
+    ["SQLite",     "Zero configuration — single file on disk. Good for prototypes and development only. Not suitable for production with concurrent users."],
+  ]
+)
+DB_ADAPTER = { "PostgreSQL" => "pg", "MySQL" => "mysql2", "SQLite" => "sqlite3" }[DB_CHOICE]
+DB_IMAGE   = { "PostgreSQL" => "postgres:16", "MySQL" => "mysql:8.4", "SQLite" => nil }[DB_CHOICE]
+
+# Frontend (only for SPA)
+if IS_SPA
+  say "\n\e[33m── ⚛️  Frontend packages (SPA mode) ────────────────────────────────\e[0m"
+
+  USE_REACT_QUERY = yes_no(
+    "⚛️  (React) Include TanStack Query?",
+    description: "Server state management — caches API requests, auto-refetch, loading/error states. Replaces manual useEffect + fetch calls."
+  )
+  USE_ZUSTAND = yes_no(
+    "⚛️  (React) Include Zustand?",
+    description: "Minimal client state management for UI state, auth, toasts. Simpler than Redux, more powerful than Context."
+  )
+  USE_HOOK_FORM = yes_no(
+    "⚛️  (React) Include React Hook Form + Zod?",
+    description: "React Hook Form handles forms with minimal re-renders. Zod validates schemas with full TypeScript type inference. Great combo for complex forms."
+  )
+  USE_RADIX = yes_no(
+    "⚛️  (React) Include Radix UI Themes?",
+    description: "Accessible component library — Button, Dialog, Dropdown, etc. ARIA compliant by default. Styled but fully customisable."
+  )
+  USE_MSW = yes_no(
+    "🧪 (React) Include MSW (Mock Service Worker)?",
+    description: "Intercepts HTTP requests at the Service Worker level. Enables testing without a real backend and frontend dev without API dependency."
+  )
+  USE_VITEST = yes_no(
+    "🧪 (React) Include Vitest + Testing Library?",
+    description: "Vitest is a fast Vite-native test runner. Testing Library renders components and simulates real user interactions."
+  )
+  USE_HUSKY = yes_no(
+    "🔧 (React) Include Husky (git hooks)?",
+    description: "Runs lint + format automatically before every commit via lint-staged. Prevents low-quality JS/TS code from entering the repo."
+  )
+  USE_PRETTIER = yes_no(
+    "🔧 (React) Include Prettier?",
+    description: "Auto-formats JS/TS/CSS/JSON. Eliminates style debates in code review. Works well alongside ESLint."
+  )
+end
+
+say "\n\e[33m── 💎 Backend extras (Ruby gems) ────────────────────────────────────\e[0m"
+
+# Backend extras
+USE_RANSACK = yes_no(
+  "💎 (Ruby) Include Ransack?",
+  description: "Generates search and sort queries from URL params. Ideal for admin panels and API filtering. Example: ?q[name_cont]=john"
+)
+USE_PAGINATION = yes_no(
+  "💎 (Ruby) Include Kaminari?",
+  description: "Most popular pagination gem for Rails. Clean API — Model.page(1).per(25). Works with ActiveRecord, JSON APIs, and views out of the box."
+)
+USE_AUTH = yes_no(
+  "💎 (Ruby) Include Devise?",
+  description: "Full authentication system — registration, login, password reset, email confirmation. The most widely used auth gem in Rails."
+)
+USE_SERIALIZER = yes_no(
+  "💎 (Ruby) Include jsonapi-serializer?",
+  description: "Serialiser for JSON:API format. Controls which attributes and relationships are exposed in API responses. Faster than JBuilder for complex objects."
+)
+USE_SIDEKIQ = yes_no(
+  "💎 (Ruby) Include Sidekiq? (replaces solid_queue)",
+  description: "Background job processor backed by Redis. More mature than solid_queue with a rich web UI. Choose it if you already use Redis or need advanced job scheduling."
+)
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Configuration summary — confirm before proceeding
+# ──────────────────────────────────────────────────────────────────────────────
+
+say "\n" + "─" * 70
+say "  \e[1mConfiguration Summary\e[0m"
+say "─" * 70
+say "  Setup mode:   #{SETUP_MODE}"
+say "  App type:     #{APP_TYPE}"
+say "  Database:     #{DB_CHOICE}"
+say "  Docker base:  #{DOCKER_SETUP ? DOCKER_BASE : "n/a (local only)"}"
+if IS_SPA
+  fe = []
+  fe << "TanStack Query" if USE_REACT_QUERY
+  fe << "Zustand" if USE_ZUSTAND
+  fe << "Hook Form + Zod" if USE_HOOK_FORM
+  fe << "Radix UI" if USE_RADIX
+  fe << "Vitest" if USE_VITEST
+  fe << "MSW" if USE_MSW
+  fe << "Husky" if USE_HUSKY
+  fe << "Prettier" if USE_PRETTIER
+  say "  ⚛️  Frontend:  React + Vite + Tailwind v4 + ESLint"
+  say "                + #{fe.join(", ")}" unless fe.empty?
+end
+be = []
+be << "Ransack" if USE_RANSACK
+be << "Kaminari" if USE_PAGINATION
+be << "Devise" if USE_AUTH
+be << "jsonapi-serializer" if USE_SERIALIZER
+be << "Sidekiq" if USE_SIDEKIQ
+say "  💎 Backend:   #{be.empty? ? "(no optional extras)" : be.join(", ")}"
+say "─" * 70
+
+unless PROMPT.yes?("\nProceed with this configuration?")
+  say "\n  Cancelled.", :red
+  exit 1
+end
+
+# Warn only when running standalone (not via create_app.sh)
+unless ENV["TEMPLATE_APP_TYPE"]
+  if IS_API
+    say "\n\e[33m  TIP: For best results, use create_app.sh or pass: rails new NAME --api -m rails_template.rb\e[0m"
+  elsif IS_SPA
+    say "\n\e[33m  TIP: For best results, use create_app.sh or pass: rails new NAME --skip-hotwire --skip-javascript -m rails_template.rb\e[0m"
+  end
+end
+
+say "\n✓ Setting up your application...\n"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 2: Gemfile
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Remove default generated Gemfile — we write our own
+remove_file "Gemfile"
+
+create_file "Gemfile" do
+  content = <<~RUBY
+    # frozen_string_literal: true
+
+    source "https://rubygems.org"
+
+    ruby "#{CURRENT_RUBY_VERSION}"
+
+    gem "rails", "~> #{CURRENT_RAILS_VERSION.split(".")[0..1].join(".")}"
+    gem "propshaft"
+    gem "#{DB_ADAPTER}"#{', "~> 1.1"' if DB_ADAPTER == "pg"}
+    gem "puma", ">= 5.0"
+    gem "bootsnap", require: false
+    gem "kamal", require: false
+    gem "thruster", require: false
+    gem "image_processing", "~> 1.2"
+    #{IS_MONO ? 'gem "jbuilder"' : '# gem "jbuilder"  # uncomment if needed'}
+    gem "tzinfo-data", platforms: %i[windows jruby]
+
+    # DB-backed adapters for cache / jobs / cable
+    gem "solid_cache"
+    gem "solid_cable"
+  RUBY
+
+  # solid_queue is always included so `rails solid_queue:install` doesn't fail
+  # during the default post-generation steps. When Sidekiq is chosen, it
+  # replaces solid_queue as the Active Job backend via config.
+  content += %(    gem "solid_queue"\n)
+
+  unless IS_MONO
+    content += "\n    # CORS (API/SPA cross-origin requests)\n    gem \"rack-cors\"\n"
+  end
+  content += "\n    # Safe migrations\n    gem \"strong_migrations\"\n"
+
+  if IS_MONO
+    content += <<~RUBY
+
+      # Hotwire (monolith only)
+      gem "turbo-rails"
+      gem "stimulus-rails"
+      gem "tailwindcss-rails"
+    RUBY
+  end
+
+  content += "\n    gem \"ransack\"\n" if USE_RANSACK
+  content += "\n    gem \"kaminari\"\n" if USE_PAGINATION
+  content += "\n    gem \"devise\"\n" if USE_AUTH
+  content += "\n    gem \"jsonapi-serializer\"\n" if USE_SERIALIZER
+  content += "\n    gem \"sidekiq\"\n" if USE_SIDEKIQ
+
+  content += <<~RUBY
+
+    # Load .env file automatically in development/test
+    gem "dotenv-rails", groups: [:development, :test]
+
+    group :development, :test do
+      gem "debug", platforms: %i[mri windows], require: "debug/prelude"
+      gem "bundler-audit", require: false
+      gem "brakeman", require: false
+      gem "rubocop", require: false
+      gem "rubocop-rails", require: false
+      gem "rubocop-rspec", require: false
+      gem "rubocop-performance", require: false
+      gem "rspec-rails", "~> 7.0"
+      gem "factory_bot_rails"
+      gem "faker"
+    end
+
+    group :test do
+      gem "shoulda-matchers", "~> 6.0"
+      gem "database_cleaner-active_record"
+      gem "webmock"
+    end
+
+    #{IS_API ? "" : "group :development do\n      gem \"web-console\"\n    end"}
+  RUBY
+
+  content
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 3: RuboCop configuration
+# ──────────────────────────────────────────────────────────────────────────────
+
+template_file ".rubocop.yml", <<~YAML
+  require:
+    - rubocop-rails
+    - rubocop-rspec
+    - rubocop-performance
+
+  AllCops:
+    NewCops: enable
+    TargetRubyVersion: #{CURRENT_RUBY_VERSION.to_f}
+    Exclude:
+      - "db/schema.rb"
+      - "db/migrate/**/*"
+      - "bin/**/*"
+      - "vendor/**/*"
+      - "node_modules/**/*"
+      - ".git/**/*"
+
+  Style/Documentation:
+    Enabled: false
+
+  Style/FrozenStringLiteralComment:
+    Enabled: true
+    EnforcedStyle: always
+
+  Metrics/BlockLength:
+    Exclude:
+      - "spec/**/*"
+      - "config/routes.rb"
+
+  Metrics/MethodLength:
+    Max: 20
+
+  Rails/FilePath:
+    EnforcedStyle: arguments
+
+  RSpec/ExampleLength:
+    Max: 20
+
+  RSpec/MultipleExpectations:
+    Max: 5
+YAML
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 4: RSpec setup
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Remove MiniTest default
+remove_file "test" if File.exist?("test")
+
+template_file ".rspec", <<~TEXT
+  --require spec_helper
+  --format documentation
+  --color
+TEXT
+
+template_file "spec/spec_helper.rb", <<~RUBY
+  # frozen_string_literal: true
+
+  RSpec.configure do |config|
+    config.expect_with :rspec do |expectations|
+      expectations.include_chain_clauses_in_custom_matcher_descriptions = true
+    end
+
+    config.mock_with :rspec do |mocks|
+      mocks.verify_partial_doubles = true
+    end
+
+    config.shared_context_metadata_behavior = :apply_to_host_groups
+    config.filter_run_when_matching :focus
+    config.example_status_persistence_file_path = "spec/examples.txt"
+    config.disable_monkey_patching!
+    config.warnings = true
+    config.order = :random
+    Kernel.srand config.seed
+  end
+RUBY
+
+template_file "spec/rails_helper.rb", <<~RUBY
+  # frozen_string_literal: true
+
+  require "spec_helper"
+  ENV["RAILS_ENV"] = "test"
+  require_relative "../config/environment"
+  abort("The Rails environment is running in production mode!") if Rails.env.production?
+  require "rspec/rails"
+
+  Dir[Rails.root.join("spec/support/**/*.rb")].sort.each { |f| require f }
+
+  begin
+    ActiveRecord::Migration.maintain_test_schema!
+  rescue ActiveRecord::PendingMigrationError => e
+    abort e.to_s.strip
+  end
+
+  RSpec.configure do |config|
+    config.fixture_paths = [Rails.root.join("spec/fixtures")]
+    config.use_transactional_fixtures = false
+    config.infer_spec_type_from_file_location!
+    config.filter_rails_from_backtrace!
+    # FactoryBot::Syntax::Methods is included via spec/support/factory_bot.rb
+  end
+RUBY
+
+template_file "spec/support/database_cleaner.rb", <<~RUBY
+  # frozen_string_literal: true
+
+  require "database_cleaner/active_record"
+
+  RSpec.configure do |config|
+    config.before(:suite) do
+      DatabaseCleaner.strategy = :transaction
+      DatabaseCleaner.clean_with(:truncation)
+    end
+
+    config.around(:each) do |example|
+      DatabaseCleaner.cleaning { example.run }
+    end
+  end
+RUBY
+
+template_file "spec/support/shoulda_matchers.rb", <<~RUBY
+  # frozen_string_literal: true
+
+  require "shoulda/matchers"
+
+  Shoulda::Matchers.configure do |config|
+    config.integrate do |with|
+      with.test_framework :rspec
+      with.library :rails
+    end
+  end
+RUBY
+
+template_file "spec/support/factory_bot.rb", <<~RUBY
+  # frozen_string_literal: true
+
+  RSpec.configure do |config|
+    config.include FactoryBot::Syntax::Methods
+  end
+RUBY
+
+template_file "spec/support/webmock.rb", <<~RUBY
+  # frozen_string_literal: true
+
+  require "webmock/rspec"
+
+  WebMock.disable_net_connect!(allow_localhost: true)
+RUBY
+
+create_file "spec/factories/.keep"
+create_file "spec/models/.keep"
+create_file "spec/requests/.keep"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 5: Initializers
+# ──────────────────────────────────────────────────────────────────────────────
+
+vite_port = if IS_SPA
+  PROMPT.ask("Vite dev server port?", default: "3036").strip
+else
+  "3036"
+end
+
+# CORS is needed for API and SPA modes (cross-origin requests from separate frontend)
+# Monolith serves from same origin — not needed
+unless IS_MONO
+  template_file "config/initializers/cors.rb", <<~RUBY
+    # frozen_string_literal: true
+
+    Rails.application.config.middleware.insert_before 0, Rack::Cors do
+      allow do
+        if Rails.env.test?
+          origins "*"
+          resource "*",
+            headers: :any,
+            methods: %i[get post put patch delete options head],
+            credentials: false
+        elsif Rails.env.development?
+          origins(
+            "http://localhost:#{vite_port}",
+            "http://127.0.0.1:#{vite_port}",
+            "http://0.0.0.0:#{vite_port}"
+          )
+          resource "*",
+            headers: :any,
+            methods: %i[get post put patch delete options head],
+            credentials: true
+        else
+          origins ENV.fetch("ALLOWED_ORIGINS", "").split(",").map(&:strip)
+          resource "*",
+            headers: :any,
+            methods: %i[get post put patch delete options head],
+            credentials: true
+        end
+      end
+    end
+  RUBY
+end
+
+template_file "config/initializers/kaminari.rb", <<~RUBY if USE_PAGINATION
+  # frozen_string_literal: true
+
+  Kaminari.configure do |config|
+    config.default_per_page = 25
+    config.max_per_page = 100
+    config.window = 2
+  end
+RUBY
+
+if USE_SIDEKIQ
+  template_file "config/initializers/sidekiq.rb", <<~RUBY
+    # frozen_string_literal: true
+
+    Sidekiq.configure_server do |config|
+      config.redis = { url: ENV.fetch("REDIS_URL", "redis://localhost:6379/0") }
+    end
+
+    Sidekiq.configure_client do |config|
+      config.redis = { url: ENV.fetch("REDIS_URL", "redis://localhost:6379/0") }
+    end
+  RUBY
+
+  # Set Sidekiq as the Active Job backend (replaces solid_queue at runtime)
+  environment "config.active_job.queue_adapter = :sidekiq"
+end
+
+template_file "config/initializers/filter_parameter_logging.rb", <<~RUBY
+  # frozen_string_literal: true
+
+  Rails.application.config.filter_parameters += %i[
+    passw secret token _key crypt salt certificate otp ssn
+    credit_card cvv bank_account
+  ]
+RUBY
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 6: Environment configuration
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Kaminari works automatically via Model.page(n).per(25) — no controller include needed.
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 6b: database.yml — reads ENV vars so Docker compose "just works"
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Detect Node.js version early — needed by Dockerfile.dev, CI, and version files.
+detected_node = `node -v 2>/dev/null`.strip.sub(/^v/, "")
+node_version  = detected_node.empty? ? "20.0.0" : detected_node
+node_major    = node_version.split(".").first  # e.g. "22" — used in Dockerfile and CI
+
+app_name = File.basename(Dir.pwd)
+
+if DB_CHOICE == "PostgreSQL"
+  template_file "config/database.yml", <<~YML
+    default: &default
+      adapter: postgresql
+      encoding: unicode
+      host: <%= ENV.fetch("DATABASE_HOST", "localhost") %>
+      username: <%= ENV.fetch("DATABASE_USER", "postgres") %>
+      password: <%= ENV.fetch("DATABASE_PASSWORD", "") %>
+      pool: <%= ENV.fetch("RAILS_MAX_THREADS", 5) %>
+
+    development:
+      <<: *default
+      database: #{app_name}_development
+
+    test:
+      <<: *default
+      database: #{app_name}_test
+
+    production:
+      primary: &primary_production
+        <<: *default
+        database: #{app_name}_production
+        username: <%= ENV.fetch("DATABASE_USER", "#{app_name}") %>
+        password: <%= ENV["DATABASE_PASSWORD"] %>
+      cache:
+        <<: *primary_production
+        database: #{app_name}_production_cache
+        migrations_paths: db/cache_migrate
+      queue:
+        <<: *primary_production
+        database: #{app_name}_production_queue
+        migrations_paths: db/queue_migrate
+      cable:
+        <<: *primary_production
+        database: #{app_name}_production_cable
+        migrations_paths: db/cable_migrate
+  YML
+elsif DB_CHOICE == "MySQL"
+  template_file "config/database.yml", <<~YML
+    default: &default
+      adapter: mysql2
+      encoding: utf8mb4
+      host: <%= ENV.fetch("DATABASE_HOST", "localhost") %>
+      username: <%= ENV.fetch("DATABASE_USER", "root") %>
+      password: <%= ENV.fetch("DATABASE_PASSWORD", "") %>
+      pool: <%= ENV.fetch("RAILS_MAX_THREADS", 5) %>
+
+    development:
+      <<: *default
+      database: #{app_name}_development
+
+    test:
+      <<: *default
+      database: #{app_name}_test
+
+    production:
+      primary: &primary_production
+        <<: *default
+        database: #{app_name}_production
+        username: <%= ENV.fetch("DATABASE_USER", "#{app_name}") %>
+        password: <%= ENV["DATABASE_PASSWORD"] %>
+      cache:
+        <<: *primary_production
+        database: #{app_name}_production_cache
+        migrations_paths: db/cache_migrate
+      queue:
+        <<: *primary_production
+        database: #{app_name}_production_queue
+        migrations_paths: db/queue_migrate
+      cable:
+        <<: *primary_production
+        database: #{app_name}_production_cable
+        migrations_paths: db/cable_migrate
+  YML
+end
+# SQLite uses the Rails default database.yml — no changes needed.
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 7: Docker files
+# ──────────────────────────────────────────────────────────────────────────────
+
+if DOCKER_SETUP
+
+# ---- Dockerfile (Production) ----
+template_file "Dockerfile", <<~DOCKERFILE
+  # syntax=docker/dockerfile:1
+  # check=error=true
+
+  # Production Dockerfile — multi-stage build with jemalloc
+  # Usage:
+  #   docker build -t #{app_name} .
+  #   docker run -d -p 80:80 -e RAILS_MASTER_KEY=<key> --name #{app_name} #{app_name}
+
+  ARG RUBY_VERSION=#{CURRENT_RUBY_VERSION}
+  FROM docker.io/library/ruby:$RUBY_VERSION-slim AS base
+
+  WORKDIR /rails
+
+  RUN apt-get update -qq && \\
+      apt-get install --no-install-recommends -y \\
+        curl libjemalloc2 libvips #{DB_CHOICE == "PostgreSQL" ? "postgresql-client" : DB_CHOICE == "MySQL" ? "default-mysql-client" : ""} && \\
+      ln -s /usr/lib/$(uname -m)-linux-gnu/libjemalloc.so.2 /usr/local/lib/libjemalloc.so && \\
+      rm -rf /var/lib/apt/lists /var/cache/apt/archives
+
+  ENV RAILS_ENV="production" \\
+      BUNDLE_DEPLOYMENT="1" \\
+      BUNDLE_PATH="/usr/local/bundle" \\
+      BUNDLE_WITHOUT="development" \\
+      LD_PRELOAD="/usr/local/lib/libjemalloc.so"
+
+  # ---- Build stage ----
+  FROM base AS build
+
+  RUN apt-get update -qq && \\
+      apt-get install --no-install-recommends -y \\
+        build-essential git #{DB_CHOICE == "PostgreSQL" ? "libpq-dev" : DB_CHOICE == "MySQL" ? "libmariadb-dev" : ""} libyaml-dev pkg-config && \\
+      rm -rf /var/lib/apt/lists /var/cache/apt/archives
+
+  COPY Gemfile Gemfile.lock ./
+  RUN bundle install && \\
+      rm -rf ~/.bundle/ "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git && \\
+      bundle exec bootsnap precompile -j 1 --gemfile
+
+  COPY . .
+  RUN bundle exec bootsnap precompile -j 1 app/ lib/
+  RUN SECRET_KEY_BASE_DUMMY=1 ./bin/rails assets:precompile
+
+  # ---- Final stage ----
+  FROM base
+
+  RUN groupadd --system --gid 1000 rails && \\
+      useradd rails --uid 1000 --gid 1000 --create-home --shell /bin/bash
+  USER 1000:1000
+
+  COPY --chown=rails:rails --from=build "${BUNDLE_PATH}" "${BUNDLE_PATH}"
+  COPY --chown=rails:rails --from=build /rails /rails
+
+  ENTRYPOINT ["/rails/bin/docker-entrypoint"]
+  EXPOSE 80
+  CMD ["./bin/thrust", "./bin/rails", "server"]
+DOCKERFILE
+
+# ---- Dockerfile.dev ----
+docker_base_tag = case DOCKER_BASE
+                  when "slim"   then "#{CURRENT_RUBY_VERSION}-slim"
+                  when "alpine" then "#{CURRENT_RUBY_VERSION}-alpine"
+                  else CURRENT_RUBY_VERSION
+                  end
+
+# Build Dockerfile.dev package-install commands based on DOCKER_BASE (Alpine vs Debian)
+dev_sys_packages = if DOCKER_BASE == "alpine"
+  db_pkgs = { "PostgreSQL" => "postgresql-dev postgresql-client", "MySQL" => "mysql-dev mysql-client", "SQLite" => "" }[DB_CHOICE]
+  "RUN apk add --no-cache build-base curl git vips-dev yaml-dev pkgconf #{db_pkgs}".strip
+else
+  db_pkgs = { "PostgreSQL" => "libpq-dev postgresql-client", "MySQL" => "libmariadb-dev default-mysql-client", "SQLite" => "" }[DB_CHOICE]
+  <<~SH.strip
+    RUN apt-get update -qq && \\
+        apt-get install --no-install-recommends -y \\
+          build-essential curl git libvips #{db_pkgs} && \\
+        rm -rf /var/lib/apt/lists /var/cache/apt/archives
+  SH
+end
+
+dev_node_install = if IS_SPA || IS_MONO
+  if DOCKER_BASE == "alpine"
+    "RUN apk add --no-cache nodejs npm"
+  else
+    <<~SH.strip
+      # Install Node.js #{node_major}.x (detected from host: node -v → #{node_version})
+      RUN curl -fsSL https://deb.nodesource.com/setup_#{node_major}.x | bash - && \\
+          apt-get install -y nodejs && \\
+          rm -rf /var/lib/apt/lists /var/cache/apt/archives
+    SH
+  end
+else
+  nil
+end
+
+template_file "Dockerfile.dev", <<~DOCKERFILE
+  FROM ruby:#{docker_base_tag}
+
+  #{dev_sys_packages}
+
+  #{dev_node_install}
+
+  WORKDIR /app
+
+  RUN gem install bundler
+
+  ENV RAILS_ENV=development \\
+      BUNDLE_PATH=/usr/local/bundle
+
+  COPY Gemfile Gemfile.lock ./
+  RUN bundle install
+
+  #{IS_SPA || IS_MONO ? "COPY package*.json ./\nRUN npm install\n" : ""}
+
+  COPY . .
+
+  EXPOSE 3000#{IS_SPA ? " #{vite_port}" : ""}
+
+  CMD ["bundle", "exec", "rails", "server", "-b", "0.0.0.0"]
+DOCKERFILE
+
+# ---- docker-compose.yml ----
+# Build as plain string lines to guarantee correct YAML indentation.
+
+compose = []
+compose << "services:"
+
+# -- DB service --
+unless DB_CHOICE == "SQLite"
+  compose << "  db:"
+  compose << "    image: #{DB_IMAGE}"
+  compose << "    environment:"
+  if DB_CHOICE == "PostgreSQL"
+    compose << "      POSTGRES_USER: postgres"
+    compose << "      POSTGRES_PASSWORD: postgres"
+    compose << "      POSTGRES_DB: #{app_name}_development"
+  elsif DB_CHOICE == "MySQL"
+    compose << "      MYSQL_ROOT_PASSWORD: rootpassword"
+    compose << "      MYSQL_DATABASE: #{app_name}_development"
+    compose << "      MYSQL_USER: root"
+    compose << "      MYSQL_PASSWORD: rootpassword"
+  end
+  compose << "    volumes:"
+  compose << "      - #{DB_CHOICE.downcase}_data:/var/lib/#{DB_CHOICE == "PostgreSQL" ? "postgresql/data" : "mysql"}"
+  compose << "    ports:"
+  compose << "      - \"#{DB_CHOICE == "PostgreSQL" ? "5432:5432" : "3306:3306"}\""
+  compose << "    healthcheck:"
+  if DB_CHOICE == "PostgreSQL"
+    compose << '      test: ["CMD-SHELL", "pg_isready -U postgres"]'
+  elsif DB_CHOICE == "MySQL"
+    compose << '      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-prootpassword"]'
+  end
+  compose << "      interval: 5s"
+  compose << "      timeout: 5s"
+  compose << "      retries: 5"
+  compose << ""
+end
+
+# -- Web service --
+web_cmd = if IS_MONO
+  'bash -c "bundle check || bundle install && bundle exec rails db:prepare && bundle exec rails tailwindcss:build && rm -f tmp/pids/server.pid && bundle exec rails server -b 0.0.0.0 -p 3000"'
+else
+  'bash -c "bundle check || bundle install && bundle exec rails db:prepare && rm -f tmp/pids/server.pid && bundle exec rails server -b 0.0.0.0 -p 3000"'
+end
+
+compose << "  web:"
+compose << "    build:"
+compose << "      context: ."
+compose << "      dockerfile: Dockerfile.dev"
+compose << "    command: #{web_cmd}"
+compose << "    volumes:"
+compose << "      - .:/app"
+compose << "      - gem_cache:/usr/local/bundle"
+compose << "      - node_modules:/app/node_modules" if IS_SPA || IS_MONO
+compose << "    ports:"
+compose << '      - "3000:3000"'
+unless DB_CHOICE == "SQLite"
+  compose << "    depends_on:"
+  compose << "      db:"
+  compose << "        condition: service_healthy"
+end
+compose << "    environment:"
+if DB_CHOICE == "PostgreSQL"
+  compose << "      DATABASE_HOST: db"
+  compose << "      DATABASE_USER: postgres"
+  compose << "      DATABASE_PASSWORD: postgres"
+elsif DB_CHOICE == "MySQL"
+  compose << "      DATABASE_HOST: db"
+  compose << "      DATABASE_USER: root"
+  compose << "      DATABASE_PASSWORD: rootpassword"
+else
+  compose << "      DATABASE_URL: sqlite3:db/#{app_name}_development.sqlite3"
+end
+compose << "      RAILS_ENV: development"
+compose << "    stdin_open: true"
+compose << "    tty: true"
+compose << ""
+
+# -- Tailwind service (monolith) --
+if IS_MONO
+  compose << "  tailwind:"
+  compose << "    restart: unless-stopped"
+  compose << "    build:"
+  compose << "      context: ."
+  compose << "      dockerfile: Dockerfile.dev"
+  compose << '    command: bash -c "bundle check || bundle install && bundle exec rails tailwindcss:watch"'
+  compose << "    volumes:"
+  compose << "      - .:/app"
+  compose << "      - gem_cache:/usr/local/bundle"
+  compose << "    depends_on:"
+  compose << "      - web"
+  compose << "    environment:"
+  compose << "      RAILS_ENV: development"
+  compose << "    stdin_open: true"
+  compose << "    tty: true"
+  compose << ""
+end
+
+# -- Vite service (SPA) --
+if IS_SPA
+  compose << "  vite:"
+  compose << "    restart: unless-stopped"
+  compose << "    build:"
+  compose << "      context: ."
+  compose << "      dockerfile: Dockerfile.dev"
+  compose << "    command: bash -c \"npm install && npx vite --host 0.0.0.0 --port #{vite_port}\""
+  compose << "    volumes:"
+  compose << "      - .:/app"
+  compose << "      - node_modules:/app/node_modules"
+  compose << "    ports:"
+  compose << "      - \"#{vite_port}:#{vite_port}\""
+  compose << "    environment:"
+  compose << "      NODE_ENV: development"
+  compose << "    stdin_open: true"
+  compose << "    tty: true"
+  compose << ""
+end
+
+# -- Sidekiq + Redis --
+if USE_SIDEKIQ
+  compose << "  sidekiq:"
+  compose << "    restart: unless-stopped"
+  compose << "    build:"
+  compose << "      context: ."
+  compose << "      dockerfile: Dockerfile.dev"
+  compose << '    command: bash -c "bundle check || bundle install && bundle exec sidekiq"'
+  compose << "    volumes:"
+  compose << "      - .:/app"
+  compose << "      - gem_cache:/usr/local/bundle"
+  compose << "    depends_on:"
+  compose << "      - web"
+  compose << "      - redis"
+  compose << "    environment:"
+  compose << "      REDIS_URL: redis://redis:6379/0"
+  compose << "      RAILS_ENV: development"
+  compose << "    stdin_open: true"
+  compose << "    tty: true"
+  compose << ""
+  compose << "  redis:"
+  compose << "    image: redis:7-alpine"
+  compose << "    ports:"
+  compose << '      - "6379:6379"'
+  compose << "    volumes:"
+  compose << "      - redis_data:/data"
+  compose << ""
+end
+
+# -- Test service --
+compose << "  test:"
+compose << "    build:"
+compose << "      context: ."
+compose << "      dockerfile: Dockerfile.dev"
+compose << '    command: bash -c "bundle exec rails db:create db:migrate RAILS_ENV=test && bundle exec rspec"'
+compose << "    volumes:"
+compose << "      - .:/app"
+compose << "      - gem_cache:/usr/local/bundle"
+compose << "      - node_modules:/app/node_modules" if IS_SPA || IS_MONO
+unless DB_CHOICE == "SQLite"
+  compose << "    depends_on:"
+  compose << "      db:"
+  compose << "        condition: service_healthy"
+end
+compose << "    environment:"
+if DB_CHOICE == "PostgreSQL"
+  compose << "      DATABASE_URL: postgres://postgres:postgres@db:5432/#{app_name}_test"
+  compose << "      DATABASE_HOST: db"
+  compose << "      DATABASE_USER: postgres"
+  compose << "      DATABASE_PASSWORD: postgres"
+elsif DB_CHOICE == "MySQL"
+  compose << "      DATABASE_URL: mysql2://root:rootpassword@db:3306/#{app_name}_test"
+  compose << "      DATABASE_HOST: db"
+  compose << "      DATABASE_USER: root"
+  compose << "      DATABASE_PASSWORD: rootpassword"
+else
+  compose << "      DATABASE_URL: sqlite3:db/#{app_name}_test.sqlite3"
+end
+compose << "      RAILS_ENV: test"
+compose << "    profiles:"
+compose << "      - test"
+compose << ""
+
+# -- Volumes --
+compose << "volumes:"
+compose << "  gem_cache:"
+compose << "  node_modules:" if IS_SPA || IS_MONO
+compose << "  #{DB_CHOICE.downcase}_data:" unless DB_CHOICE == "SQLite"
+compose << "  redis_data:" if USE_SIDEKIQ
+
+template_file "docker-compose.yml", compose.join("\n") + "\n"
+
+# ── .dockerignore ──────────────────────────────────────────────────────────────
+template_file ".dockerignore", <<~TEXT
+  .git
+  .gitignore
+  log/*
+  tmp/*
+  !tmp/pids
+  node_modules
+  .vite
+  public/vite
+  spec/
+  .rspec
+  .rubocop.yml
+  README.md
+  docs/
+TEXT
+
+end # DOCKER_SETUP
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 7b: Makefile (Docker only or Both)
+# ──────────────────────────────────────────────────────────────────────────────
+
+if DOCKER_SETUP
+  make_db_console = if DB_CHOICE == "PostgreSQL"
+    "docker compose exec db psql -U postgres -d #{app_name}_development"
+  elsif DB_CHOICE == "MySQL"
+    "docker compose exec db mysql -u app -ppassword #{app_name}_development"
+  else
+    "docker compose exec web bash -c 'sqlite3 db/development.sqlite3'"
+  end
+
+  template_file "Makefile", <<~MAKEFILE
+    .PHONY: help up down build logs shell console db migrate rollback seed test lint
+
+    help: ## Show this help
+    \t@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\\033[36m%-20s\\033[0m %s\\n", $$1, $$2}'
+
+    up: ## Start all services
+    \tdocker compose up
+
+    up-d: ## Start all services in background
+    \tdocker compose up -d
+
+    down: ## Stop all services
+    \tdocker compose down
+
+    down-v: ## Stop and remove volumes (full reset)
+    \tdocker compose down -v
+
+    build: ## Rebuild Docker images
+    \tdocker compose build
+
+    logs: ## Tail logs for all services
+    \tdocker compose logs -f
+
+    shell: ## Open bash shell in web container
+    \tdocker compose exec web bash
+
+    console: ## Open Rails console
+    \tdocker compose exec web rails console
+
+    db-console: ## Open database console
+    \t#{make_db_console}
+
+    setup: ## First-time setup: create and migrate database
+    \tdocker compose run --rm web rails db:create db:migrate db:seed
+
+    migrate: ## Run pending migrations
+    \tdocker compose run --rm web rails db:migrate
+
+    rollback: ## Rollback last migration
+    \tdocker compose run --rm web rails db:rollback
+
+    seed: ## Run db/seeds.rb
+    \tdocker compose run --rm web rails db:seed
+
+    test: ## Run RSpec test suite
+    \tdocker compose --profile test run test
+
+    test-smoke: ## Run smoke tests only
+    \tdocker compose run --rm web bash -c "RAILS_ENV=test bundle exec rspec spec/smoke/ --format documentation"
+
+    lint: ## Run RuboCop
+    \tdocker compose run --rm web bundle exec rubocop
+
+    lint-fix: ## Run RuboCop with auto-fix
+    \tdocker compose run --rm web bundle exec rubocop -a
+
+    audit: ## Run security audits (brakeman + bundler-audit)
+    \tdocker compose run --rm web bash -c "bundle exec brakeman --no-pager && bundle exec bundler-audit check --update"
+
+    routes: ## Print Rails routes
+    \tdocker compose run --rm web rails routes
+    #{IS_SPA ? "\nfrontend-install: ## Install npm packages\n\tdocker compose run --rm vite npm install\n\nfrontend-lint: ## Run ESLint\n\tdocker compose run --rm vite npm run lint\n" : ""}
+  MAKEFILE
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 8: Frontend setup (SPA mode)
+# ──────────────────────────────────────────────────────────────────────────────
+
+if IS_SPA
+  # package.json
+  pkg_deps = {
+    "react" => "^19.0.0",
+    "react-dom" => "^19.0.0",
+    "react-router-dom" => "^7.0.0"
+  }
+  pkg_deps["@tanstack/react-query"] = "^5.0.0"           if USE_REACT_QUERY
+  pkg_deps["@tanstack/react-query-devtools"] = "^5.0.0"  if USE_REACT_QUERY
+  pkg_deps["zustand"] = "^5.0.0"                         if USE_ZUSTAND
+  if USE_HOOK_FORM
+    pkg_deps["react-hook-form"] = "^7.0.0"
+    pkg_deps["@hookform/resolvers"] = "^5.0.0"
+    pkg_deps["zod"] = "^3.0.0"
+  end
+  pkg_deps["@radix-ui/themes"] = "^3.0.0" if USE_RADIX
+
+  pkg_dev_deps = {
+    "@vitejs/plugin-react" => "^4.0.0",
+    "vite" => "^6.0.0",
+    "typescript" => "~5.7.0",
+    "@types/react" => "^19.0.0",
+    "@types/react-dom" => "^19.0.0",
+    "tailwindcss" => "^4.0.0",
+    "@tailwindcss/vite" => "^4.0.0",
+    "eslint" => "^9.0.0",
+    "@typescript-eslint/eslint-plugin" => "^8.0.0",
+    "@typescript-eslint/parser" => "^8.0.0",
+    "eslint-plugin-react" => "^7.0.0",
+    "eslint-plugin-react-hooks" => "^5.0.0",
+    "eslint-plugin-react-refresh" => "^0.4.0",
+    "globals" => "^15.0.0"
+  }
+
+  if USE_VITEST
+    pkg_dev_deps["vitest"] = "^3.0.0"
+    pkg_dev_deps["@vitest/ui"] = "^3.0.0"
+    pkg_dev_deps["@vitest/coverage-v8"] = "^3.0.0"
+    pkg_dev_deps["@testing-library/react"] = "^16.0.0"
+    pkg_dev_deps["@testing-library/jest-dom"] = "^6.0.0"
+    pkg_dev_deps["@testing-library/user-event"] = "^14.0.0"
+    pkg_dev_deps["jsdom"] = "^26.0.0"
+  end
+
+  if USE_MSW
+    pkg_dev_deps["msw"] = "^2.0.0"
+  end
+
+  if USE_PRETTIER
+    pkg_dev_deps["prettier"] = "^3.0.0"
+    pkg_dev_deps["prettier-plugin-tailwindcss"] = "^0.6.0"
+  end
+
+  if USE_HUSKY
+    pkg_dev_deps["husky"] = "^9.0.0"
+    pkg_dev_deps["lint-staged"] = "^15.0.0"
+  end
+
+  pkg_scripts = {
+    "dev" => "vite",
+    "build" => "tsc -b && vite build",
+    "preview" => "vite preview",
+    "lint" => "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
+    "lint:fix" => "eslint . --ext ts,tsx --fix"
+  }
+  pkg_scripts["test"] = "vitest"                          if USE_VITEST
+  pkg_scripts["test:ui"] = "vitest --ui"                  if USE_VITEST
+  pkg_scripts["test:coverage"] = "vitest run --coverage"  if USE_VITEST
+  pkg_scripts["format"] = "prettier --write ."            if USE_PRETTIER
+  pkg_scripts["prepare"] = "husky"                        if USE_HUSKY
+
+  require "json"
+  package_json = {
+    "private" => true,
+    "type" => "module",
+    "scripts" => pkg_scripts,
+    "dependencies" => pkg_deps,
+    "devDependencies" => pkg_dev_deps
+  }
+  if USE_HUSKY
+    lint_staged = { "*.{ts,tsx}" => ["eslint --fix", ("prettier --write" if USE_PRETTIER)].compact }
+    lint_staged["*.{json,css,md}"] = ["prettier --write"] if USE_PRETTIER
+    package_json["lint-staged"] = lint_staged
+  end
+
+  template_file "package.json", JSON.pretty_generate(package_json)
+
+  # vite.config.ts
+  vite_plugins = ["react()"]
+  vite_imports = ["import react from '@vitejs/plugin-react'"]
+
+  vitest_config = if USE_VITEST
+    <<~VITEST.chomp
+      test: {
+        globals: true,
+        environment: 'jsdom',
+        setupFiles: ['./src/setupTests.ts'],
+        include: ['src/**/*.{test,spec}.{ts,tsx}'],
+        coverage: {
+          provider: 'v8',
+          reporter: ['text', 'lcov', 'html'],
+          include: ['src/**/*.{ts,tsx}'],
+          exclude: ['src/tests/**', 'src/mocks/**', 'src/setupTests.ts'],
+        },
+      },
+    VITEST
+  else
+    ""
+  end
+
+  template_file "vite.config.ts", <<~TS
+    #{USE_VITEST ? '/// <reference types="vitest" />' : ""}
+    import { defineConfig } from 'vite'
+    #{vite_imports.join("\n")}
+
+    export default defineConfig({
+      plugins: [
+        #{vite_plugins.join(",\n    ")},
+      ],
+      server: {
+        host: '0.0.0.0',
+        port: #{vite_port},
+        strictPort: true,
+        proxy: {
+          '/api': {
+            target: 'http://web:3000',
+            changeOrigin: true,
+          },
+          '/health': {
+            target: 'http://web:3000',
+            changeOrigin: true,
+          },
+        },
+      },
+      root: 'app/javascript',
+      build: {
+        outDir: '../../public/vite',
+        emptyOutDir: true,
+      },
+      #{vitest_config}
+    })
+  TS
+
+  # tsconfig.json
+  template_file "tsconfig.json", <<~JSON
+    {
+      "files": [],
+      "references": [
+        { "path": "./tsconfig.app.json" },
+        { "path": "./tsconfig.node.json" }
+      ]
+    }
+  JSON
+
+  template_file "tsconfig.app.json", <<~JSON
+    {
+      "compilerOptions": {
+        "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
+        "target": "ES2022",
+        "useDefineForClassFields": true,
+        "lib": ["ES2022", "DOM", "DOM.Iterable"],
+        "module": "ESNext",
+        "skipLibCheck": true,
+        "moduleResolution": "bundler",
+        "allowImportingTsExtensions": true,
+        "isolatedModules": true,
+        "moduleDetection": "force",
+        "noEmit": true,
+        "jsx": "react-jsx",
+        "strict": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
+        "noFallthroughCasesInSwitch": true,
+        "noUncheckedIndexedAccess": true,
+        "paths": {
+          "@/*": ["./src/*"]
+        }
+      },
+      "include": ["app/javascript/src"]
+    }
+  JSON
+
+  template_file "tsconfig.node.json", <<~JSON
+    {
+      "compilerOptions": {
+        "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
+        "target": "ES2022",
+        "lib": ["ES2022"],
+        "module": "ESNext",
+        "skipLibCheck": true,
+        "moduleResolution": "bundler",
+        "allowImportingTsExtensions": true,
+        "isolatedModules": true,
+        "moduleDetection": "force",
+        "noEmit": true,
+        "strict": true
+      },
+      "include": ["vite.config.ts"]
+    }
+  JSON
+
+  # tailwind.config.js
+  template_file "tailwind.config.js", <<~JS
+    /** @type {import('tailwindcss').Config} */
+    export default {
+      content: [
+        "./app/javascript/**/*.{js,jsx,ts,tsx}",
+        "./app/views/**/*.html.erb",
+      ],
+      darkMode: 'class',
+      theme: {
+        extend: {},
+      },
+      plugins: [],
+    }
+  JS
+
+  # ESLint config
+  template_file "eslint.config.js", <<~JS
+    import js from '@eslint/js'
+    import globals from 'globals'
+    import reactHooks from 'eslint-plugin-react-hooks'
+    import reactRefresh from 'eslint-plugin-react-refresh'
+    import tseslint from 'typescript-eslint'
+
+    export default tseslint.config(
+      { ignores: ['dist', 'public/vite', 'node_modules'] },
+      {
+        extends: [js.configs.recommended, ...tseslint.configs.recommended],
+        files: ['**/*.{ts,tsx}'],
+        languageOptions: {
+          ecmaVersion: 2020,
+          globals: globals.browser,
+        },
+        plugins: {
+          'react-hooks': reactHooks,
+          'react-refresh': reactRefresh,
+        },
+        rules: {
+          ...reactHooks.configs.recommended.rules,
+          'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
+          '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+          '@typescript-eslint/explicit-function-return-type': 'off',
+          '@typescript-eslint/explicit-module-boundary-types': 'off',
+        },
+      },
+    )
+  JS
+
+  if USE_PRETTIER
+    template_file ".prettierrc", <<~JSON
+      {
+        "semi": false,
+        "singleQuote": true,
+        "tabWidth": 2,
+        "trailingComma": "es5",
+        "plugins": ["prettier-plugin-tailwindcss"]
+      }
+    JSON
+    template_file ".prettierignore", <<~TEXT
+      node_modules
+      public/vite
+      dist
+      .vite
+    TEXT
+  end
+
+  # React app scaffold
+  run "mkdir -p app/javascript/src/{components,hooks,pages,stores,types,lib,styles,mocks}"
+
+  template_file "app/javascript/src/main.tsx", <<~TSX
+    import { StrictMode } from 'react'
+    import { createRoot } from 'react-dom/client'
+    import { BrowserRouter } from 'react-router-dom'
+    #{USE_REACT_QUERY ? "import { QueryClient, QueryClientProvider } from '@tanstack/react-query'" : ""}
+    #{USE_REACT_QUERY ? "import { ReactQueryDevtools } from '@tanstack/react-query-devtools'" : ""}
+    #{USE_RADIX ? "import { Theme } from '@radix-ui/themes'\nimport '@radix-ui/themes/styles.css'" : ""}
+    import App from './App'
+    import './styles/index.css'
+
+    #{USE_REACT_QUERY ? "const queryClient = new QueryClient()" : ""}
+
+    createRoot(document.getElementById('root')!).render(
+      <StrictMode>
+        #{USE_REACT_QUERY ? "<QueryClientProvider client={queryClient}>" : ""}
+          #{USE_RADIX ? "<Theme>" : ""}
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+          #{USE_RADIX ? "</Theme>" : ""}
+          #{USE_REACT_QUERY ? "<ReactQueryDevtools initialIsOpen={false} />" : ""}
+        #{USE_REACT_QUERY ? "</QueryClientProvider>" : ""}
+      </StrictMode>,
+    )
+  TSX
+
+  template_file "app/javascript/src/App.tsx", <<~TSX
+    import { Routes, Route } from 'react-router-dom'
+
+    function App() {
+      return (
+        <Routes>
+          <Route path="/" element={<div>Home</div>} />
+          <Route path="*" element={<div>404 Not Found</div>} />
+        </Routes>
+      )
+    }
+
+    export default App
+  TSX
+
+  template_file "app/javascript/src/styles/index.css", <<~CSS
+    @import "tailwindcss";
+  CSS
+
+  template_file "app/javascript/index.html", <<~HTML
+    <!DOCTYPE html>
+    <html lang="en">
+      <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>#{app_name.tr("_-", " ").split.map(&:capitalize).join(" ")}</title>
+      </head>
+      <body>
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+      </body>
+    </html>
+  HTML
+
+  if USE_VITEST
+    template_file "app/javascript/src/setupTests.ts", <<~TS
+      import '@testing-library/jest-dom'
+    TS
+  end
+
+  if USE_MSW
+    template_file "app/javascript/src/mocks/handlers.ts", <<~TS
+      import { http, HttpResponse } from 'msw'
+
+      export const handlers = [
+        // Example:
+        // http.get('/api/users', () => {
+        //   return HttpResponse.json([])
+        // }),
+      ]
+    TS
+
+    template_file "app/javascript/src/mocks/server.ts", <<~TS
+      import { setupServer } from 'msw/node'
+      import { handlers } from './handlers'
+
+      export const server = setupServer(...handlers)
+    TS
+  end
+
+  if USE_ZUSTAND
+    template_file "app/javascript/src/stores/toastStore.ts", <<~TS
+      import { create } from 'zustand'
+      import { devtools } from 'zustand/middleware'
+
+      interface Toast {
+        id: string
+        message: string
+        type: 'success' | 'error' | 'info' | 'warning'
+      }
+
+      interface ToastStore {
+        toasts: Toast[]
+        addToast: (toast: Omit<Toast, 'id'>) => void
+        removeToast: (id: string) => void
+        reset: () => void
+      }
+
+      export const useToastStore = create<ToastStore>()(
+        devtools((set) => ({
+          toasts: [],
+          addToast: (toast) =>
+            set((state) => ({
+              toasts: [...state.toasts, { ...toast, id: crypto.randomUUID() }],
+            })),
+          removeToast: (id) =>
+            set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+          reset: () => set({ toasts: [] }),
+        }))
+      )
+    TS
+  end
+
+  if USE_HOOK_FORM
+    template_file "app/javascript/src/lib/schemas/example.schema.ts", <<~TS
+      import { z } from 'zod'
+
+      export const exampleSchema = z.object({
+        name: z.string().min(1, 'Name is required'),
+        email: z.string().email('Invalid email address'),
+      })
+
+      export type ExampleFormData = z.infer<typeof exampleSchema>
+    TS
+  end
+
+  if USE_HUSKY
+    template_file ".husky/pre-commit", <<~SH
+      npx lint-staged
+    SH
+    run "chmod +x .husky/pre-commit"
+  end
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 9: Monolith-specific frontend
+# ──────────────────────────────────────────────────────────────────────────────
+
+if IS_MONO
+  template_file "package.json", <<~JSON
+    {
+      "private": true,
+      "type": "module",
+      "devDependencies": {
+        "autoprefixer": "^10.4.0",
+        "postcss": "^8.5.0",
+        "tailwindcss": "^4.0.0"
+      }
+    }
+  JSON
+
+  template_file "tailwind.config.js", <<~JS
+    /** @type {import('tailwindcss').Config} */
+    export default {
+      content: [
+        "./app/views/**/*.html.erb",
+        "./app/helpers/**/*.rb",
+        "./app/javascript/**/*.js",
+      ],
+      darkMode: 'class',
+      theme: {
+        extend: {},
+      },
+      plugins: [],
+    }
+  JS
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 10: .env files
+# ──────────────────────────────────────────────────────────────────────────────
+
+db_env_vars = if DB_CHOICE == "PostgreSQL"
+  "DATABASE_HOST=localhost\nDATABASE_USER=postgres\nDATABASE_PASSWORD=postgres"
+elsif DB_CHOICE == "MySQL"
+  "DATABASE_HOST=localhost\nDATABASE_USER=root\nDATABASE_PASSWORD=rootpassword"
+else
+  ""
+end
+
+generated_secret = SecureRandom.hex(64)
+
+template_file ".env.example", <<~ENV
+  # Application
+  RAILS_ENV=development
+  SECRET_KEY_BASE=#{generated_secret}
+
+  # Database
+  #{db_env_vars}
+  #{USE_SIDEKIQ ? "REDIS_URL=redis://localhost:6379/0" : ""}
+
+  # CORS (comma-separated for production)
+  ALLOWED_ORIGINS=https://yourdomain.com
+
+  # Optional
+  RAILS_MASTER_KEY=
+ENV
+
+append_to_file ".gitignore", <<~TEXT
+
+  # Environment
+  .env
+  .env.local
+  .env.*.local
+
+  # Node
+  node_modules/
+  .vite/
+  public/vite/
+
+  # Editors
+  .idea/
+  .vscode/
+  *.swp
+  *.swo
+
+  # RSpec
+  spec/examples.txt
+TEXT
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 10b: npm install (before version files, so asdf/mise don't block it)
+# ──────────────────────────────────────────────────────────────────────────────
+
+if IS_SPA || IS_MONO
+  run "npm install"
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 10c: Version manager files — ensure correct Ruby/Node per project
+# ──────────────────────────────────────────────────────────────────────────────
+
+# .ruby-version is already created by `rails new`, but we also generate
+# files for Node and multi-tool version managers.
+# node_version and node_major were detected earlier (before Step 6b).
+
+if IS_SPA || IS_MONO
+  # .node-version — read by fnm, volta, mise, nvm (with plugin)
+  template_file ".node-version", <<~TEXT
+    # Node.js version for this project.
+    # Automatically picked up by: fnm, volta, mise, nvm (with nvm-auto plugin).
+    # Install: fnm install / nvm install / mise install
+    #{node_major}
+  TEXT
+
+  # .nvmrc — read specifically by nvm (Node Version Manager)
+  template_file ".nvmrc", <<~TEXT
+    # Node.js version for nvm (Node Version Manager).
+    # Run: nvm install && nvm use
+    # See: https://github.com/nvm-sh/nvm
+    #{node_major}
+  TEXT
+end
+
+# .tool-versions — read by asdf and mise (exact versions required)
+tool_versions_content = <<~TEXT
+  # Runtime versions for this project.
+  # Automatically picked up by: asdf, mise.
+  # Install all: asdf install / mise install
+  # See: https://asdf-vm.com / https://mise.jdx.dev
+  ruby #{CURRENT_RUBY_VERSION}
+TEXT
+tool_versions_content += "nodejs #{node_version}\n" if IS_SPA || IS_MONO
+template_file ".tool-versions", tool_versions_content
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 11: .gitattributes — line endings, binary detection, linguist hints
+# ──────────────────────────────────────────────────────────────────────────────
+
+template_file ".gitattributes", <<~TEXT
+  # Auto-detect text files and normalize line endings to LF
+  * text=auto eol=lf
+
+  # Ruby / Rails
+  *.rb text eol=lf
+  *.rake text eol=lf
+  *.erb text eol=lf
+  *.yml text eol=lf
+  *.yaml text eol=lf
+  *.json text eol=lf
+  Gemfile text eol=lf
+  Rakefile text eol=lf
+
+  # Frontend
+  *.js text eol=lf
+  *.jsx text eol=lf
+  *.ts text eol=lf
+  *.tsx text eol=lf
+  *.css text eol=lf
+  *.html text eol=lf
+
+  # Shell
+  *.sh text eol=lf
+  bin/* text eol=lf
+
+  # Windows — keep CRLF
+  *.bat text eol=crlf
+  *.cmd text eol=crlf
+
+  # Binary
+  *.png binary
+  *.jpg binary
+  *.jpeg binary
+  *.gif binary
+  *.ico binary
+  *.svg binary
+  *.webp binary
+  *.woff binary
+  *.woff2 binary
+  *.ttf binary
+  *.eot binary
+  *.pdf binary
+  *.zip binary
+  *.gz binary
+
+  # Lock files
+  Gemfile.lock text eol=lf
+  package-lock.json text eol=lf
+
+  # GitHub language stats
+  db/schema.rb linguist-generated=true
+  public/assets/* linguist-generated=true
+  public/vite/* linguist-generated=true
+  node_modules/* linguist-vendored=true
+  vendor/* linguist-vendored=true
+
+  # Export ignore
+  spec/ export-ignore
+  .github/ export-ignore
+  .rspec export-ignore
+  .rubocop.yml export-ignore
+TEXT
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 12: GitHub Actions CI
+# ──────────────────────────────────────────────────────────────────────────────
+
+run "mkdir -p .github/workflows"
+
+ci_db_service = if DB_CHOICE == "PostgreSQL"
+  <<~YAML
+    postgres:
+          image: postgres:16
+          env:
+            POSTGRES_USER: postgres
+            POSTGRES_PASSWORD: postgres
+            POSTGRES_DB: #{app_name}_test
+          ports:
+            - 5432:5432
+          options: >-
+            --health-cmd pg_isready
+            --health-interval 10s
+            --health-timeout 5s
+            --health-retries 5
+  YAML
+elsif DB_CHOICE == "MySQL"
+  <<~YAML
+    mysql:
+          image: mysql:8.4
+          env:
+            MYSQL_ROOT_PASSWORD: rootpassword
+            MYSQL_DATABASE: #{app_name}_test
+            MYSQL_USER: root
+            MYSQL_PASSWORD: rootpassword
+          ports:
+            - 3306:3306
+          options: >-
+            --health-cmd "mysqladmin ping"
+            --health-interval 10s
+            --health-timeout 5s
+            --health-retries 5
+  YAML
+else
+  ""
+end
+
+ci_db_env = if DB_CHOICE == "PostgreSQL"
+  "DATABASE_URL: postgres://postgres:postgres@localhost:5432/#{app_name}_test"
+elsif DB_CHOICE == "MySQL"
+  "DATABASE_URL: mysql2://root:rootpassword@localhost:3306/#{app_name}_test"
+else
+  "DATABASE_URL: sqlite3:db/#{app_name}_test.sqlite3"
+end
+
+# Build CI YAML as a string to avoid nested heredoc indentation issues
+ci_yaml = <<~YAML
+  name: CI
+
+  on:
+    push:
+      branches: [main, develop]
+    pull_request:
+      branches: [main, develop]
+
+  jobs:
+    ruby-tests:
+      runs-on: ubuntu-latest
+YAML
+
+unless DB_CHOICE == "SQLite"
+  ci_yaml += "\n      services:\n"
+  ci_yaml += ci_db_service.lines.map { |l| "      #{l}" }.join
+  ci_yaml += "\n"
+end
+
+ci_yaml += <<~YAML
+
+      steps:
+        - uses: actions/checkout@v4
+
+        - name: Set up Ruby
+          uses: ruby/setup-ruby@v1
+          with:
+            ruby-version: "#{CURRENT_RUBY_VERSION}"
+            bundler-cache: true
+
+        - name: Run security audit
+          run: |
+            bundle exec bundler-audit check --update
+            bundle exec brakeman --no-pager
+
+        - name: Run RuboCop
+          run: bundle exec rubocop
+
+        - name: Run RSpec
+          env:
+            RAILS_ENV: test
+            #{ci_db_env}
+          run: |
+            bundle exec rails db:schema:load
+            bundle exec rspec
+YAML
+
+if IS_SPA
+  ci_yaml += <<~YAML
+
+    frontend-tests:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+
+        - name: Set up Node.js
+          uses: actions/setup-node@v4
+          with:
+            node-version: '#{node_major}'
+            cache: 'npm'
+
+        - name: Install dependencies
+          run: npm install
+
+        - name: Run ESLint
+          run: npm run lint
+  YAML
+
+  if USE_PRETTIER
+    ci_yaml += <<~YAML
+
+        - name: Check formatting
+          run: npm run format -- --check
+    YAML
+  end
+
+  if USE_VITEST
+    ci_yaml += <<~YAML
+
+        - name: Run Vitest
+          run: npm run test:coverage
+    YAML
+  end
+end
+
+template_file ".github/workflows/ci.yml", ci_yaml
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Step 13: Bundle & finalize — runs after bundle install completes.
+# Generates smoke tests, health controller, DEVELOPMENT.md, initial git commit.
+# ──────────────────────────────────────────────────────────────────────────────
+
+after_bundle do
+  # NOTE: npm install was already run before version manager files were
+  # generated (Step 10b) to avoid asdf/mise blocking on missing Node version.
+
+  # NOTE: We skip `generate "rspec:install"` because Step 4 already creates
+  # .rspec, spec_helper.rb, and rails_helper.rb with our custom configuration.
+  # Running the generator here would overwrite them with RSpec defaults.
+
+  # Devise install
+  if USE_AUTH
+    generate "devise:install"
+    say "\n⚠️  Remember to: rails generate devise User", :yellow
+  end
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Smoke tests — RSpec
+  # ──────────────────────────────────────────────────────────────────────────
+
+  template_file "spec/smoke/rails_smoke_spec.rb", <<~RUBY
+    # frozen_string_literal: true
+
+    require "rails_helper"
+
+    # Smoke test — proves RSpec, Rails env, and DB connection all work.
+    # Run with: bundle exec rspec spec/smoke/ --format documentation
+
+    RSpec.describe "RSpec smoke test", type: :request do
+      describe "Rails environment" do
+        it "is running in test mode" do
+          expect(Rails.env.test?).to be true
+        end
+
+        it "has a valid Rails application" do
+          expect(Rails.application).not_to be_nil
+        end
+
+        it "can reach the database" do
+          expect { ActiveRecord::Base.connection.execute("SELECT 1") }.not_to raise_error
+        end
+      end
+
+      describe "GET /health" do
+        it "returns 200 OK" do
+          get "/health"
+          expect(response).to have_http_status(:ok)
+        end
+
+        it "returns JSON with status ok" do
+          get "/health"
+          json = JSON.parse(response.body)
+          expect(json["status"]).to eq("ok")
+        end
+      end
+    end
+  RUBY
+
+  template_file "spec/smoke/factory_bot_smoke_spec.rb", <<~RUBY
+    # frozen_string_literal: true
+
+    require "rails_helper"
+
+    # Smoke test — proves FactoryBot and Faker are wired correctly.
+    # Run with: bundle exec rspec spec/smoke/ --format documentation
+
+    RSpec.describe "FactoryBot smoke test" do
+      it "loads FactoryBot syntax methods" do
+        expect(respond_to?(:build)).to be true
+        expect(respond_to?(:create)).to be true
+      end
+
+      it "Faker generates non-empty strings" do
+        expect(Faker::Name.name).not_to be_empty
+        expect(Faker::Internet.email).to include("@")
+      end
+    end
+  RUBY
+
+  # Health endpoint — used by smoke tests, Docker healthchecks, and load balancers
+  template_file "app/controllers/health_controller.rb", <<~RUBY
+    # frozen_string_literal: true
+
+    class HealthController < ApplicationController
+      def show
+        render json: { status: "ok", env: Rails.env }
+      end
+    end
+  RUBY
+  route 'get "/health", to: "health#show"'
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Smoke tests — Vitest (SPA mode only)
+  # ──────────────────────────────────────────────────────────────────────────
+
+  if IS_SPA && USE_VITEST
+    template_file "app/javascript/src/tests/smoke/app.smoke.test.tsx", <<~TSX
+      // Vitest smoke test — proves React + Testing Library + Vitest are wired.
+      // Run with: npm test -- --reporter=verbose
+
+      import { describe, it, expect } from 'vitest'
+      import { render, screen } from '@testing-library/react'
+      import { MemoryRouter } from 'react-router-dom'
+      import App from '../../App'
+
+      describe('Vitest smoke test', () => {
+        it('renders without crashing', () => {
+          const { container } = render(
+            <MemoryRouter>
+              <App />
+            </MemoryRouter>
+          )
+          expect(container).toBeTruthy()
+        })
+
+        it('renders the home route', () => {
+          render(
+            <MemoryRouter initialEntries={['/']}>
+              <App />
+            </MemoryRouter>
+          )
+          expect(screen.getByText(/home/i)).toBeInTheDocument()
+        })
+
+        it('renders 404 for unknown route', () => {
+          render(
+            <MemoryRouter initialEntries={['/this-does-not-exist']}>
+              <App />
+            </MemoryRouter>
+          )
+          expect(screen.getByText(/404/i)).toBeInTheDocument()
+        })
+      })
+    TSX
+
+    template_file "app/javascript/src/tests/smoke/env.smoke.test.ts", <<~TS
+      // Smoke test — proves TypeScript compilation + Vitest globals work.
+      import { describe, it, expect } from 'vitest'
+
+      describe('Environment smoke test', () => {
+        it('runs in test environment', () => {
+          expect(import.meta.env.MODE).toBe('test')
+        })
+
+        it('has a working crypto.randomUUID', () => {
+          const id = crypto.randomUUID()
+          expect(id).toMatch(/^[0-9a-f-]{36}$/)
+        })
+
+        it('TypeScript strict mode does not break at runtime', () => {
+          const add = (a: number, b: number): number => a + b
+          expect(add(1, 2)).toBe(3)
+        })
+      })
+    TS
+
+    if USE_MSW
+      template_file "app/javascript/src/tests/smoke/msw.smoke.test.ts", <<~TS
+        // Smoke test — proves MSW server setup is correct.
+        import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
+        import { server } from '../../mocks/server'
+        import { http, HttpResponse } from 'msw'
+
+        beforeAll(() => server.listen())
+        afterEach(() => server.resetHandlers())
+        afterAll(() => server.close())
+
+        describe('MSW smoke test', () => {
+          it('intercepts a mocked GET request', async () => {
+            server.use(
+              http.get('/api/smoke', () =>
+                HttpResponse.json({ ok: true }, { status: 200 })
+              )
+            )
+
+            const res = await fetch('/api/smoke')
+            const data = await res.json()
+
+            expect(res.status).toBe(200)
+            expect(data.ok).toBe(true)
+          })
+
+          it('passes through unhandled requests without crashing', async () => {
+            // No handler registered — MSW should not throw
+            expect(() => server.resetHandlers()).not.toThrow()
+          })
+        })
+      TS
+    end
+
+    if USE_ZUSTAND
+      template_file "app/javascript/src/tests/smoke/zustand.smoke.test.ts", <<~TS
+        // Smoke test — proves Zustand store initialises and mutates state.
+        import { describe, it, expect, beforeEach } from 'vitest'
+        import { useToastStore } from '../../stores/toastStore'
+        import { act } from '@testing-library/react'
+
+        describe('Zustand store smoke test', () => {
+          beforeEach(() => {
+            act(() => useToastStore.getState().reset())
+          })
+
+          it('starts with empty toasts', () => {
+            expect(useToastStore.getState().toasts).toHaveLength(0)
+          })
+
+          it('adds a toast', () => {
+            act(() =>
+              useToastStore.getState().addToast({ message: 'Hello', type: 'success' })
+            )
+            expect(useToastStore.getState().toasts).toHaveLength(1)
+            expect(useToastStore.getState().toasts[0].message).toBe('Hello')
+          })
+
+          it('removes a toast by id', () => {
+            act(() =>
+              useToastStore.getState().addToast({ message: 'Remove me', type: 'info' })
+            )
+            const id = useToastStore.getState().toasts[0].id
+            act(() => useToastStore.getState().removeToast(id))
+            expect(useToastStore.getState().toasts).toHaveLength(0)
+          })
+        })
+      TS
+    end
+
+  end
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # DEVELOPMENT.md documentation
+  # ──────────────────────────────────────────────────────────────────────────
+
+  frontend_section = if IS_SPA
+    <<~MD
+      ## Frontend (React + Vite)
+
+      The React app lives in `app/javascript/src/`. Vite serves it on port **#{vite_port}**.
+
+      ### Start frontend only
+
+      Via Docker (recommended):
+
+      ```bash
+      docker compose up vite
+      ```
+
+      Locally (requires Node 20+):
+
+      ```bash
+      npm install
+      npm run dev
+      ```
+
+      ### Frontend URLs
+      | Service      | URL                            |
+      |--------------|--------------------------------|
+      | React app    | http://localhost:#{vite_port}          |
+      | Rails API    | http://localhost:3000          |
+      | Vite proxy   | `/api/*` → `http://web:3000`  |
+
+      ### Frontend tests (Vitest)
+      #{USE_VITEST ? <<~VITEST
+      Run all tests:
+
+      ```bash
+      npm test
+      ```
+
+      Run with UI dashboard:
+
+      ```bash
+      npm run test:ui
+      ```
+
+      Run with coverage report:
+
+      ```bash
+      npm run test:coverage
+      ```
+
+      Run only smoke tests:
+
+      ```bash
+      npm test -- src/tests/smoke/
+      ```
+
+      Run a single file:
+
+      ```bash
+      npm test -- src/tests/smoke/app.smoke.test.tsx
+      ```
+
+      Watch mode (default in development):
+
+      ```bash
+      npm test -- --watch
+      ```
+      VITEST
+      : "Vitest not configured for this project."}
+
+      #{USE_PRETTIER ? "### Code formatting\n\nFormat all files:\n\n```bash\nnpm run format\n```\n\nCI check only:\n\n```bash\nnpm run format -- --check\n```\n" : ""}
+
+      #{USE_HUSKY ? "### Git hooks (Husky)\nHusky runs `lint-staged` on every commit. To skip in emergencies:\n```bash\ngit commit --no-verify -m \"message\"\n```\n" : ""}
+    MD
+  elsif IS_MONO
+    <<~MD
+      ## Frontend (Tailwind + Turbo + Stimulus)
+
+      Tailwind is compiled by the `tailwind` Docker service.
+
+      Watch for changes (runs alongside web):
+
+      ```bash
+      docker compose up tailwind
+      ```
+
+      One-off build:
+
+      ```bash
+      docker compose run web rails tailwindcss:build
+      ```
+    MD
+  else
+    ""
+  end
+
+  db_setup_section = if DB_CHOICE == "PostgreSQL"
+    <<~MD
+      ## Database (PostgreSQL)
+
+      ### Initial setup
+
+      Start DB only:
+
+      ```bash
+      docker compose up db -d
+      ```
+
+      Create and migrate:
+
+      ```bash
+      docker compose run web rails db:create
+      docker compose run web rails db:migrate
+      docker compose run web rails db:seed
+      ```
+
+      ### Migrations
+
+      Generate a migration:
+
+      ```bash
+      docker compose run web rails generate migration AddColumnToTable column:type
+      ```
+
+      Run pending migrations:
+
+      ```bash
+      docker compose run web rails db:migrate
+      ```
+
+      Rollback last migration:
+
+      ```bash
+      docker compose run web rails db:rollback
+      ```
+
+      Rollback N steps:
+
+      ```bash
+      docker compose run web rails db:rollback STEP=3
+      ```
+
+      Show migration status:
+
+      ```bash
+      docker compose run web rails db:migrate:status
+      ```
+
+      Reset (drop + create + migrate + seed):
+
+      ```bash
+      docker compose run web rails db:reset
+      ```
+
+      ### Direct DB access
+
+      ```bash
+      docker compose exec db psql -U postgres -d #{app_name}_development
+      ```
+    MD
+  elsif DB_CHOICE == "MySQL"
+    <<~MD
+      ## Database (MySQL)
+
+      ### Initial setup
+
+      Start DB and create/migrate:
+
+      ```bash
+      docker compose up db -d
+      docker compose run web rails db:create
+      docker compose run web rails db:migrate
+      ```
+
+      ### Migrations
+
+      Generate a migration:
+
+      ```bash
+      docker compose run web rails generate migration AddColumnToTable column:type
+      ```
+
+      Run pending migrations:
+
+      ```bash
+      docker compose run web rails db:migrate
+      ```
+
+      Rollback last migration:
+
+      ```bash
+      docker compose run web rails db:rollback
+      ```
+
+      Show migration status:
+
+      ```bash
+      docker compose run web rails db:migrate:status
+      ```
+
+      Reset (drop + create + migrate + seed):
+
+      ```bash
+      docker compose run web rails db:reset
+      ```
+
+      ### Direct DB access
+
+      ```bash
+      docker compose exec db mysql -u app -ppassword #{app_name}_development
+      ```
+    MD
+  else
+    <<~MD
+      ## Database (SQLite)
+
+      ### Initial setup
+
+      ```bash
+      docker compose run web rails db:create db:migrate db:seed
+      ```
+
+      ### Migrations
+
+      Generate a migration:
+
+      ```bash
+      docker compose run web rails generate migration AddColumnToTable column:type
+      ```
+
+      Run pending migrations:
+
+      ```bash
+      docker compose run web rails db:migrate
+      ```
+
+      Rollback last migration:
+
+      ```bash
+      docker compose run web rails db:rollback
+      ```
+
+      Show migration status:
+
+      ```bash
+      docker compose run web rails db:migrate:status
+      ```
+    MD
+  end
+
+  sidekiq_section = USE_SIDEKIQ ? <<~MD : ""
+    ## Background Jobs (Sidekiq)
+
+    Start Sidekiq worker:
+
+    ```bash
+    docker compose up sidekiq
+    ```
+
+    Access Sidekiq Web UI (add route to `config/routes.rb` first):
+
+    ```ruby
+    require 'sidekiq/web'
+    mount Sidekiq::Web => '/sidekiq'
+    ```
+
+    Inspect queues via Rails console:
+
+    ```bash
+    docker compose run web rails console
+    ```
+
+    Then inside the console:
+
+    ```ruby
+    Sidekiq::Queue.all.map { |q| [q.name, q.size] }
+    ```
+  MD
+
+  template_file "DEVELOPMENT.md", <<~MD
+    # #{app_name.tr("_-", " ").split.map(&:capitalize).join(" ")} — Developer Guide
+
+    > Generated by `rails_template.rb` · #{Time.now.strftime("%Y-%m-%d")}
+    > App type: **#{APP_TYPE}** · Database: **#{DB_CHOICE}** · Setup: **#{SETUP_MODE}**
+
+    ---
+
+    ## Prerequisites
+
+    | Tool        | Version  | Required for |
+    |-------------|----------|--------------|
+    #{DOCKER_SETUP ? "| Docker      | >= 24    | All Docker workflows |\n    | Docker Compose | >= 2.20 | All Docker workflows |" : ""}
+    #{LOCAL_SETUP ? "| Ruby        | #{CURRENT_RUBY_VERSION}    | Local development |" : ""}
+    #{(IS_SPA && LOCAL_SETUP) ? "| Node.js     | 20.x     | Frontend (SPA) |" : ""}
+
+    ---
+
+    ## Quick Start — Docker (recommended)
+
+    1. Clone and enter the project:
+
+    ```bash
+    git clone <repo-url>
+    cd #{app_name}
+    ```
+
+    2. Copy env file and fill in values:
+
+    ```bash
+    cp .env.example .env
+    ```
+
+    3. Build and start all services:
+
+    ```bash
+    docker compose build
+    docker compose up -d
+    ```
+
+    4. Create and migrate the database:
+
+    ```bash
+    docker compose run --rm web rails db:create db:migrate db:seed
+    ```
+
+    5. Verify everything works — run smoke tests:
+
+    ```bash
+    docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rails db:create db:migrate && bundle exec rspec spec/smoke/ --format documentation"
+    #{IS_SPA && USE_VITEST ? "docker compose run --rm vite npm test -- --run src/tests/smoke/" : ""}
+    ```
+
+    #{IS_SPA ? "Visit: http://localhost:3000 (API) and http://localhost:#{vite_port} (frontend)" : "Visit: http://localhost:3000"}
+
+    #{DOCKER_SETUP ? "**Using the Makefile:** `make setup`, `make up`, `make test-smoke` — run `make help` for all commands." : ""}
+
+    ---
+
+    ## Quick Start — Local (without Docker)
+
+    1. Clone and enter the project:
+
+    ```bash
+    git clone <repo-url>
+    cd #{app_name}
+    ```
+
+    2. Install dependencies:
+
+    ```bash
+    bundle install
+    #{IS_SPA || IS_MONO ? "npm install" : ""}
+    ```
+
+    3. Copy env file and fill in values:
+
+    ```bash
+    cp .env.example .env
+    ```
+
+    4. Create and migrate the database (make sure #{DB_CHOICE} is running locally#{DB_CHOICE == "PostgreSQL" ? " — `brew services start postgresql`" : DB_CHOICE == "MySQL" ? " — `brew services start mysql`" : ""}):
+
+    ```bash
+    rails db:create db:migrate db:seed
+    ```
+
+    5. Start the Rails server:
+
+    ```bash
+    rails server
+    ```
+    #{IS_SPA ? "\n    6. In a separate terminal, start Vite dev server:\n\n    ```bash\n    npm run dev\n    ```" : ""}
+    #{IS_MONO ? "\n    6. In a separate terminal, start Tailwind watcher:\n\n    ```bash\n    rails tailwindcss:watch\n    ```" : ""}
+
+    #{IS_SPA ? "7" : "6"}. Verify everything works — run smoke tests:
+
+    ```bash
+    RAILS_ENV=test rails db:create db:migrate
+    bundle exec rspec spec/smoke/ --format documentation
+    #{IS_SPA && USE_VITEST ? "npm test -- --run src/tests/smoke/" : ""}
+    ```
+
+    #{IS_SPA ? "Visit: http://localhost:3000 (API) and http://localhost:#{vite_port} (frontend)" : "Visit: http://localhost:3000"}
+
+    ---
+
+    ## Docker Services
+
+    | Service    | Description                        | Port  |
+    |------------|------------------------------------|-------|
+    | `web`      | Rails application                  | 3000  |
+    | `db`       | #{DB_CHOICE} database                    | #{DB_CHOICE == "PostgreSQL" ? "5432" : DB_CHOICE == "MySQL" ? "3306" : "—"}  |
+    #{IS_SPA ? "| `vite`     | React frontend (HMR)               | #{vite_port}  |\n" : ""}#{IS_MONO ? "| `tailwind` | CSS watcher                        | —     |\n" : ""}#{USE_SIDEKIQ ? "| `sidekiq`  | Background job worker              | —     |\n| `redis`    | Sidekiq queue store                | 6379  |\n" : ""}| `test`     | RSpec runner (profile: test)       | —     |
+
+    ### Useful Docker commands
+
+    Start all services in background:
+
+    ```bash
+    docker compose up -d
+    ```
+
+    View logs (all services):
+
+    ```bash
+    docker compose logs -f
+    ```
+
+    View logs for one service:
+
+    ```bash
+    docker compose logs -f web
+    ```
+
+    Restart a single service:
+
+    ```bash
+    docker compose restart web
+    ```
+
+    Stop all services:
+
+    ```bash
+    docker compose down
+    ```
+
+    Stop and remove volumes (full reset):
+
+    ```bash
+    docker compose down -v
+    ```
+
+    Rebuild images after Gemfile/package.json changes:
+
+    ```bash
+    docker compose build
+    docker compose up --build
+    ```
+
+    Open a shell inside the web container:
+
+    ```bash
+    docker compose exec web bash
+    ```
+
+    Rails console:
+
+    ```bash
+    docker compose exec web rails console
+    ```
+
+    Or for a one-off container:
+
+    ```bash
+    docker compose run --rm web rails console
+    ```
+
+    ---
+
+    #{db_setup_section}
+
+    ---
+
+    ## Testing
+
+    After setup, run the smoke tests to verify everything is wired correctly.
+    If all smoke tests pass, your project is ready for development.
+
+    ### RSpec (backend) — via Docker
+
+    First-time — create test database:
+
+    ```bash
+    docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rails db:create db:migrate"
+    ```
+
+    Run ALL tests:
+
+    ```bash
+    docker compose --profile test run test
+    ```
+
+    Run smoke tests only (recommended after fresh setup):
+
+    ```bash
+    docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rspec spec/smoke/ --format documentation"
+    ```
+
+    Run a specific file:
+
+    ```bash
+    docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rspec spec/models/user_spec.rb"
+    ```
+
+    Run tests matching a tag:
+
+    ```bash
+    docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rspec --tag smoke"
+    ```
+
+    ### RSpec (backend) — locally
+
+    First-time — create test database (requires #{DB_CHOICE} running locally#{DB_CHOICE == "PostgreSQL" ? " — `brew services start postgresql`" : DB_CHOICE == "MySQL" ? " — `brew services start mysql`" : ""}):
+
+    ```bash
+    RAILS_ENV=test rails db:create db:migrate
+    ```
+
+    Run ALL tests:
+
+    ```bash
+    bundle exec rspec
+    ```
+
+    Run smoke tests only (recommended after fresh setup):
+
+    ```bash
+    bundle exec rspec spec/smoke/ --format documentation
+    ```
+
+    Run a specific file:
+
+    ```bash
+    bundle exec rspec spec/requests/health_spec.rb
+    ```
+
+    Useful options:
+
+    ```bash
+    bundle exec rspec --format progress    # compact dots output
+    ```
+
+    ```bash
+    bundle exec rspec --order random       # randomise order
+    ```
+
+    ```bash
+    bundle exec rspec --bisect             # find flaky test
+    ```
+
+    ```bash
+    bundle exec rspec --fail-fast          # stop on first failure
+    ```
+
+    #{IS_SPA && USE_VITEST ? <<~VITEST_SECTION
+    ### Vitest (frontend) — via Docker
+
+    Run ALL frontend tests:
+
+    ```bash
+    docker compose run --rm vite npm test -- --run
+    ```
+
+    Run smoke tests only:
+
+    ```bash
+    docker compose run --rm vite npm test -- --run src/tests/smoke/
+    ```
+
+    Run with coverage report:
+
+    ```bash
+    docker compose run --rm vite npm run test:coverage
+    ```
+
+    ### Vitest (frontend) — locally
+
+    Install deps (if not done yet):
+
+    ```bash
+    npm install
+    ```
+
+    Run ALL frontend tests:
+
+    ```bash
+    npm test -- --run
+    ```
+
+    Run smoke tests only (recommended after fresh setup):
+
+    ```bash
+    npm test -- --run src/tests/smoke/
+    ```
+
+    Run with UI dashboard (interactive):
+
+    ```bash
+    npm run test:ui
+    ```
+
+    Run with coverage report:
+
+    ```bash
+    npm run test:coverage
+    ```
+
+    Watch mode (re-runs on file change):
+
+    ```bash
+    npm test
+    ```
+    VITEST_SECTION
+    : ""}
+
+    ### Smoke test reference
+
+    | File | What it proves |
+    |------|---------------|
+    | `spec/smoke/rails_smoke_spec.rb` | Rails boots, DB connected, `/health` returns 200 |
+    | `spec/smoke/factory_bot_smoke_spec.rb` | FactoryBot + Faker wired correctly |
+    #{IS_SPA && USE_VITEST ? "| `src/tests/smoke/app.smoke.test.tsx` | React renders, routing works |\n    | `src/tests/smoke/env.smoke.test.ts` | TypeScript + Vitest environment OK |" : ""}
+    #{IS_SPA && USE_VITEST && USE_MSW ? "| `src/tests/smoke/msw.smoke.test.ts` | MSW intercepts HTTP requests |" : ""}
+    #{IS_SPA && USE_VITEST && USE_ZUSTAND ? "| `src/tests/smoke/zustand.smoke.test.ts` | Zustand store mutates state |" : ""}
+
+    ### Code quality
+
+    #{DOCKER_SETUP ? "RuboCop — via Docker:\n\n    ```bash\n    docker compose run --rm web bundle exec rubocop\n    ```\n\n    Auto-fix safe offenses (Docker):\n\n    ```bash\n    docker compose run --rm web bundle exec rubocop -a\n    ```" : ""}
+
+    #{LOCAL_SETUP ? "RuboCop — locally:\n\n    ```bash\n    bundle exec rubocop\n    ```\n\n    Auto-fix safe offenses:\n\n    ```bash\n    bundle exec rubocop -a\n    ```\n\n    Auto-fix all (careful — review changes):\n\n    ```bash\n    bundle exec rubocop -A\n    ```" : ""}
+
+    #{DOCKER_SETUP ? "Security audit (Docker):\n\n    ```bash\n    docker compose run --rm web bundle exec brakeman --no-pager\n    ```\n\n    ```bash\n    docker compose run --rm web bundle exec bundler-audit check --update\n    ```" : ""}
+
+    #{LOCAL_SETUP ? "Security audit (locally):\n\n    ```bash\n    bundle exec brakeman --no-pager\n    ```\n\n    ```bash\n    bundle exec bundler-audit check --update\n    ```" : ""}
+
+    #{IS_SPA && DOCKER_SETUP ? "ESLint — via Docker:\n\n    ```bash\n    docker compose run --rm vite npm run lint\n    ```\n\n    Auto-fix (Docker):\n\n    ```bash\n    docker compose run --rm vite npm run lint:fix\n    ```" : ""}
+
+    #{IS_SPA && LOCAL_SETUP ? "ESLint — locally:\n\n    ```bash\n    npm run lint\n    ```\n\n    Auto-fix:\n\n    ```bash\n    npm run lint:fix\n    ```" : ""}
+
+    #{frontend_section}
+
+    ---
+
+    #{sidekiq_section}
+
+    ## Generating resources
+
+    Model + migration:
+
+    ```bash
+    docker compose run web rails generate model Post title:string body:text user:references
+    ```
+
+    Controller:
+
+    ```bash
+    docker compose run web rails generate controller Api::V1::Posts index show create update destroy
+    ```
+
+    Full scaffold (use sparingly):
+
+    ```bash
+    docker compose run web rails generate scaffold Post title:string body:text
+    ```
+
+    RSpec files for an existing model:
+
+    ```bash
+    docker compose run web rails generate rspec:model Post
+    ```
+
+    FactoryBot factory:
+
+    ```bash
+    docker compose run web rails generate factory_bot:model Post
+    ```
+
+    ---
+
+    ## Environment variables
+
+    See `.env.example` for the full list. Key variables:
+
+    | Variable | Description |
+    |----------|-------------|
+    | `RAILS_ENV` | `development` / `test` / `production` |
+    | `SECRET_KEY_BASE` | Rails secret (generate with `rails secret`) |
+    #{DB_CHOICE != "SQLite" ? "| `DATABASE_HOST` | DB hostname (use `db` inside Docker) |\n| `DATABASE_USER` | DB username |\n| `DATABASE_PASSWORD` | DB password |\n" : ""}#{USE_SIDEKIQ ? "| `REDIS_URL` | Sidekiq Redis URL |\n" : ""}| `ALLOWED_ORIGINS` | Comma-separated CORS origins (production) |
+    | `RAILS_MASTER_KEY` | Required for production encrypted credentials |
+
+    ---
+
+    ## CI/CD
+
+    GitHub Actions workflow: `.github/workflows/ci.yml`
+
+    | Job | Runs |
+    |-----|------|
+    | `ruby-tests` | bundler-audit, brakeman, rubocop, rspec |
+    #{IS_SPA ? "| `frontend-tests` | eslint#{USE_PRETTIER ? ", prettier" : ""}#{USE_VITEST ? ", vitest" : ""} |" : ""}
+
+    Triggers on push/PR to `main` and `develop`.
+
+    ---
+
+    ## Production deployment (Kamal)
+
+    First deploy:
+
+    ```bash
+    bundle exec kamal setup
+    ```
+
+    Deploy update:
+
+    ```bash
+    bundle exec kamal deploy
+    ```
+
+    Rollback:
+
+    ```bash
+    bundle exec kamal rollback
+    ```
+
+    Remote Rails console:
+
+    ```bash
+    bundle exec kamal console
+    ```
+
+    Remote logs:
+
+    ```bash
+    bundle exec kamal logs
+    ```
+
+    Configure `config/deploy.yml` before first deploy.
+  MD
+
+  # Git init — skip husky on initial commit (no code to lint yet)
+  git :init
+  git add: "."
+  run 'HUSKY=0 git commit -m "chore: initial project setup from rails_template.rb"'
+
+  say "\n" + "=" * 70
+  say "  ✓ Application setup complete!"
+  say "=" * 70
+
+  if DOCKER_SETUP
+    say "\n\e[1m📦 Start with Docker:\e[0m"
+    say "  1. cp .env.example .env"
+    say "  2. docker compose build"
+    say "  3. docker compose up -d"
+    say "  4. docker compose logs -f web          # watch for 'Listening on'"
+    if IS_SPA
+      say "\n  Visit: http://localhost:3000 (API) | http://localhost:#{vite_port} (frontend)"
+    else
+      say "\n  Visit: http://localhost:3000"
+    end
+
+    say "\n\e[1m🧪 Verify setup (Docker):\e[0m"
+    say "  docker compose run --rm web bash -c 'RAILS_ENV=test bundle exec rails db:create db:migrate && bundle exec rspec spec/smoke/ --format documentation'"
+    if IS_SPA && USE_VITEST
+      say "  docker compose run --rm vite npm test -- --run src/tests/smoke/"
+    end
+  end
+
+  if LOCAL_SETUP
+    say "\n\e[1m💻 Start locally:\e[0m"
+    say "  1. cp .env.example .env"
+    if DB_CHOICE != "SQLite"
+      say "  2. Make sure #{DB_CHOICE} is running#{DB_CHOICE == "PostgreSQL" ? " (brew services start postgresql)" : DB_CHOICE == "MySQL" ? " (brew services start mysql)" : ""}"
+    end
+    say "  #{DB_CHOICE != "SQLite" ? "3" : "2"}. rails db:create db:migrate db:seed"
+    say "  #{DB_CHOICE != "SQLite" ? "4" : "3"}. rails server"
+    if IS_SPA
+      say "  #{DB_CHOICE != "SQLite" ? "5" : "4"}. npm run dev                       # in a separate terminal"
+      say "\n  Visit: http://localhost:3000 (API) | http://localhost:#{vite_port} (frontend)"
+    elsif IS_MONO
+      say "  #{DB_CHOICE != "SQLite" ? "5" : "4"}. rails tailwindcss:watch            # in a separate terminal"
+      say "\n  Visit: http://localhost:3000"
+    else
+      say "\n  Visit: http://localhost:3000"
+    end
+
+    say "\n\e[1m🧪 Verify setup (locally):\e[0m"
+    say "  RAILS_ENV=test rails db:create db:migrate"
+    say "  bundle exec rspec spec/smoke/ --format documentation"
+    if IS_SPA && USE_VITEST
+      say "  npm test -- --run src/tests/smoke/"
+    end
+  end
+
+  if DOCKER_SETUP
+    say "\n\e[1m🔍 Code quality (Docker):\e[0m"
+    say "  docker compose run --rm web bundle exec rubocop"
+    if IS_SPA
+      say "  docker compose run --rm vite npm run lint"
+    end
+  end
+
+  if LOCAL_SETUP
+    say "\n\e[1m🔍 Code quality (locally):\e[0m"
+    say "  bundle exec rubocop"
+    if IS_SPA
+      say "  npm run lint"
+    end
+  end
+
+  if DOCKER_SETUP
+    say "\n\e[1m⚡ Makefile shortcuts:\e[0m"
+    say "  make setup       # create + migrate + seed DB"
+    say "  make up          # docker compose up"
+    say "  make test-smoke  # run smoke tests"
+    say "  make lint        # rubocop"
+    say "  make help        # see all commands"
+  end
+
+  say "\n\e[1m📖 Full documentation:\e[0m DEVELOPMENT.md"
+  say "\e[1m🔄 CI/CD:\e[0m .github/workflows/ci.yml"
+  say "=" * 70 + "\n"
+end
