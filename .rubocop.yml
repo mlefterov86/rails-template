@@ -1,0 +1,29 @@
+# frozen_string_literal: true
+
+AllCops:
+  NewCops: enable
+  TargetRubyVersion: 3.3
+  Exclude:
+    - "rails_template.rb"     # Template file uses Thor DSL, not standard Ruby conventions
+    - "template/**/*.rb"      # Template partials — same
+    - "create_app.rb"         # Polyglot file (shell bootstrap + Ruby) — parser can't handle it
+    - "create_app.sh"         # Bash script
+
+Metrics/BlockLength:
+  Exclude:
+    - "spec/**/*"
+
+Metrics/MethodLength:
+  Exclude:
+    - "spec/**/*"
+
+Metrics/AbcSize:
+  Exclude:
+    - "spec/**/*"
+
+Metrics/CyclomaticComplexity:
+  Exclude:
+    - "spec/**/*"
+
+Layout/LineLength:
+  Max: 150

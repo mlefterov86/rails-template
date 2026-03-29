@@ -397,6 +397,93 @@ Database services (PostgreSQL/MySQL) are automatically configured in CI.
 
 Both wrappers pass answers to the template via environment variables (`TEMPLATE_SETUP_MODE`, `TEMPLATE_APP_TYPE`, etc.) so the template skips those prompts. Remaining questions (optional gems, frontend packages) are still asked interactively inside the template.
 
+## Testing the Template Itself
+
+This repo includes two levels of tests to ensure the template generates correct projects.
+
+### Install test dependencies
+
+```bash
+cd rails-template
+bundle install
+```
+
+### Unit tests (fast — <1 second)
+
+Tests that **don't** run `rails new`. They verify:
+
+- All Ruby files have valid syntax
+- The Gemfile template generates correct content for every combination (API/SPA/Monolith, PG/MySQL/SQLite, with/without optional gems)
+
+```bash
+bundle exec rspec spec/unit/
+```
+
+### Integration tests (slow — ~2-3 minutes)
+
+Tests that **actually run `rails new`** with the template in a temp directory, then verify the generated project has the correct files, configs, and structure.
+
+Covers all 5 combinations:
+
+| Test | App Type | Database |
+|------|----------|----------|
+| API + PostgreSQL | API Only | PostgreSQL |
+| API + MySQL | API Only | MySQL |
+| API + SQLite | API Only | SQLite |
+| SPA + PostgreSQL | SPA | PostgreSQL |
+| Monolith + PostgreSQL | Monolith | PostgreSQL |
+
+Each test verifies: Gemfile content, database.yml, docker-compose.yml, Dockerfile, CI workflow, initializers, controllers, routes, smoke tests, version files, and more.
+
+```bash
+RUN_INTEGRATION=1 bundle exec rspec spec/integration/ --format documentation
+```
+
+Integration tests are **skipped by default** (they're slow). Set `RUN_INTEGRATION=1` to run them.
+
+### Run all tests
+
+```bash
+# Unit only (default — fast)
+bundle exec rspec
+
+# Everything including integration
+RUN_INTEGRATION=1 bundle exec rspec --format documentation
+```
+
+### What the tests cover
+
+```
+spec/
+├── unit/
+│   ├── syntax_spec.rb              # All .rb files parse without errors
+│   └── gemfile_template_spec.rb    # Gemfile content for all app type + DB combos
+└── integration/
+    └── full_setup_spec.rb          # Real `rails new` for 5 combinations:
+                                    #   API+PG, API+MySQL, API+SQLite,
+                                    #   SPA+PG, Monolith+PG
+```
+
+### RuboCop (code style)
+
+RuboCop is configured to lint only the spec files and project Gemfile. Template files (`rails_template.rb`, `template/*.rb`) and wrapper scripts (`create_app.rb`, `create_app.sh`) are excluded because they use Thor DSL and polyglot syntax that RuboCop can't parse.
+
+```bash
+bundle exec rubocop
+```
+
+Auto-fix safe offenses:
+
+```bash
+bundle exec rubocop -a
+```
+
+Auto-fix all offenses (review changes):
+
+```bash
+bundle exec rubocop -A
+```
+
 ## Prerequisites
 
 - **Ruby** (any recent version — detected automatically)
