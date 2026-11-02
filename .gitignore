@@ -8,3 +8,6 @@
 # OS
 .DS_Store
 Thumbs.db
+
+# Local working notes (plan, phases, decisions, session log). Not committed.
+/docs/
