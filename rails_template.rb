@@ -182,6 +182,7 @@ DB_CHOICE = ask_choice_with_desc(
 DB_ADAPTER = { "PostgreSQL" => "pg", "MySQL" => "mysql2", "SQLite" => "sqlite3" }[DB_CHOICE]
 DB_IMAGE   = { "PostgreSQL" => "postgres:18", "MySQL" => "mysql:9.7", "SQLite" => nil }[DB_CHOICE]
 REDIS_IMAGE = "redis:8-alpine"
+DB_PORT_DEFAULT = { "PostgreSQL" => 5432, "MySQL" => 3306, "SQLite" => nil }[DB_CHOICE]
 
 # Frontend (only for SPA)
 if IS_SPA
@@ -534,11 +535,8 @@ unless IS_MONO
             methods: %i[get post put patch delete options head],
             credentials: false
         elsif Rails.env.development?
-          origins(
-            "http://localhost:#{vite_port}",
-            "http://127.0.0.1:#{vite_port}",
-            "http://0.0.0.0:#{vite_port}"
-          )
+          # Any local port: host ports come from .env and can change (bin/docker-env)
+          origins %r{\\Ahttp://(localhost|127\\.0\\.0\\.1)(:\\d+)?\\z}
           resource "*",
             headers: :any,
             methods: %i[get post put patch delete options head],
@@ -815,6 +813,18 @@ DOCKERFILE
 # ---- docker-compose.yml ----
 # Build as plain string lines to guarantee correct YAML indentation.
 
+# Ports and credentials come from .env (created by bin/docker-env, see `make up`).
+# Host ports are bound to 127.0.0.1 only, so the database is not reachable from the network.
+env_required = "missing - run make up-d to create .env"
+db_env = case DB_CHOICE
+         when "PostgreSQL"
+           ["DATABASE_HOST: db", "DATABASE_USER: ${DATABASE_USER:-postgres}", "DATABASE_PASSWORD: ${DATABASE_PASSWORD:?#{env_required}}"]
+         when "MySQL"
+           ["DATABASE_HOST: db", "DATABASE_USER: root", "DATABASE_PASSWORD: ${DATABASE_PASSWORD:?#{env_required}}"]
+         else
+           []
+         end
+
 compose = []
 compose << "services:"
 
@@ -824,11 +834,11 @@ unless DB_CHOICE == "SQLite"
   compose << "    image: #{DB_IMAGE}"
   compose << "    environment:"
   if DB_CHOICE == "PostgreSQL"
-    compose << "      POSTGRES_USER: postgres"
-    compose << "      POSTGRES_PASSWORD: postgres"
+    compose << "      POSTGRES_USER: ${DATABASE_USER:-postgres}"
+    compose << "      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?#{env_required}}"
     compose << "      POSTGRES_DB: #{app_name}_development"
   elsif DB_CHOICE == "MySQL"
-    compose << "      MYSQL_ROOT_PASSWORD: rootpassword"
+    compose << "      MYSQL_ROOT_PASSWORD: ${DATABASE_PASSWORD:?#{env_required}}"
     compose << "      MYSQL_DATABASE: #{app_name}_development"
     # The app connects as root; MYSQL_USER cannot be "root" (the image refuses to start)
   end
@@ -836,14 +846,14 @@ unless DB_CHOICE == "SQLite"
   # PostgreSQL 18+ images keep data in /var/lib/postgresql/<major>/docker, so mount the parent directory
   compose << "      - #{DB_CHOICE.downcase}_data:/var/lib/#{DB_CHOICE == "PostgreSQL" ? "postgresql" : "mysql"}"
   compose << "    ports:"
-  compose << "      - \"#{DB_CHOICE == "PostgreSQL" ? "5432:5432" : "3306:3306"}\""
+  compose << "      - \"127.0.0.1:${DB_PORT:-#{DB_PORT_DEFAULT}}:#{DB_PORT_DEFAULT}\""
   # Check over TCP (127.0.0.1), not the unix socket: during the first start the image runs a
   # temporary init server on the socket only, and a socket check would report "healthy" too early.
   compose << "    healthcheck:"
   if DB_CHOICE == "PostgreSQL"
-    compose << '      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]'
+    compose << '      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER"]'
   elsif DB_CHOICE == "MySQL"
-    compose << '      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-prootpassword"]'
+    compose << '      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]'
   end
   compose << "      interval: 5s"
   compose << "      timeout: 5s"
@@ -868,24 +878,24 @@ compose << "      - .:/app"
 compose << "      - gem_cache:/usr/local/bundle"
 compose << "      - node_modules:/app/node_modules" if IS_SPA
 compose << "    ports:"
-compose << '      - "3000:3000"'
+compose << '      - "127.0.0.1:${APP_PORT:-3000}:3000"'
+# Ready when Rails answers /up (so `docker compose up --wait` / `make up-d` waits for it).
+# start_period covers the first `bundle install` and db:prepare.
+compose << "    healthcheck:"
+compose << '      test: ["CMD", "curl", "-fs", "http://localhost:3000/up"]'
+compose << "      interval: 5s"
+compose << "      timeout: 5s"
+compose << "      retries: 10"
+compose << "      start_period: 300s"
 unless DB_CHOICE == "SQLite"
   compose << "    depends_on:"
   compose << "      db:"
   compose << "        condition: service_healthy"
 end
 compose << "    environment:"
-if DB_CHOICE == "PostgreSQL"
-  compose << "      DATABASE_HOST: db"
-  compose << "      DATABASE_USER: postgres"
-  compose << "      DATABASE_PASSWORD: postgres"
-elsif DB_CHOICE == "MySQL"
-  compose << "      DATABASE_HOST: db"
-  compose << "      DATABASE_USER: root"
-  compose << "      DATABASE_PASSWORD: rootpassword"
-else
-  compose << "      DATABASE_URL: sqlite3:db/#{app_name}_development.sqlite3"
-end
+db_env.each { |line| compose << "      #{line}" }
+compose << "      DATABASE_URL: sqlite3:db/#{app_name}_development.sqlite3" if DB_CHOICE == "SQLite"
+compose << "      REDIS_URL: redis://redis:6379/0" if USE_SIDEKIQ
 compose << "      RAILS_ENV: development"
 compose << "    stdin_open: true"
 compose << "    tty: true"
@@ -918,14 +928,16 @@ if IS_SPA
   compose << "    build:"
   compose << "      context: ."
   compose << "      dockerfile: Dockerfile.dev"
-  compose << "    command: bash -c \"npm install && npx vite --host 0.0.0.0 --port #{vite_port}\""
+  # Same port inside and outside the container, so Vite's HMR websocket URL matches the browser's
+  compose << "    command: bash -c \"npm install && npx vite --host 0.0.0.0 --port $${VITE_PORT}\""
   compose << "    volumes:"
   compose << "      - .:/app"
   compose << "      - node_modules:/app/node_modules"
   compose << "    ports:"
-  compose << "      - \"#{vite_port}:#{vite_port}\""
+  compose << "      - \"127.0.0.1:${VITE_PORT:-#{vite_port}}:${VITE_PORT:-#{vite_port}}\""
   compose << "    environment:"
   compose << "      NODE_ENV: development"
+  compose << "      VITE_PORT: ${VITE_PORT:-#{vite_port}}"
   compose << "    stdin_open: true"
   compose << "    tty: true"
   compose << ""
@@ -948,6 +960,8 @@ if USE_SIDEKIQ
   compose << "      redis:"
   compose << "        condition: service_healthy"
   compose << "    environment:"
+  db_env.each { |line| compose << "      #{line}" }
+  compose << "      DATABASE_URL: sqlite3:db/#{app_name}_development.sqlite3" if DB_CHOICE == "SQLite"
   compose << "      REDIS_URL: redis://redis:6379/0"
   compose << "      RAILS_ENV: development"
   compose << "    stdin_open: true"
@@ -956,7 +970,7 @@ if USE_SIDEKIQ
   compose << "  redis:"
   compose << "    image: #{REDIS_IMAGE}"
   compose << "    ports:"
-  compose << '      - "6379:6379"'
+  compose << '      - "127.0.0.1:${REDIS_PORT:-6379}:6379"'
   compose << "    volumes:"
   compose << "      - redis_data:/data"
   compose << "    healthcheck:"
@@ -983,17 +997,8 @@ unless DB_CHOICE == "SQLite"
   compose << "        condition: service_healthy"
 end
 compose << "    environment:"
-if DB_CHOICE == "PostgreSQL"
-  compose << "      DATABASE_HOST: db"
-  compose << "      DATABASE_USER: postgres"
-  compose << "      DATABASE_PASSWORD: postgres"
-elsif DB_CHOICE == "MySQL"
-  compose << "      DATABASE_HOST: db"
-  compose << "      DATABASE_USER: root"
-  compose << "      DATABASE_PASSWORD: rootpassword"
-else
-  compose << "      DATABASE_URL: sqlite3:db/#{app_name}_test.sqlite3"
-end
+db_env.each { |line| compose << "      #{line}" }
+compose << "      DATABASE_URL: sqlite3:db/#{app_name}_test.sqlite3" if DB_CHOICE == "SQLite"
 compose << "      RAILS_ENV: test"
 compose << "    profiles:"
 compose << "      - test"
@@ -1012,6 +1017,9 @@ template_file "docker-compose.yml", compose.join("\n") + "\n"
 template_file ".dockerignore", <<~TEXT
   .git
   .gitignore
+  .env
+  .env.*
+  !.env.example
   log/*
   tmp/*
   !tmp/pids
@@ -1035,74 +1043,90 @@ if DOCKER_SETUP
   # MySQL: use the official client in the db container (the Debian client in the web image is
   # MariaDB's, which rejects MySQL 9's self-signed TLS certificate)
   make_db_console = if DB_CHOICE == "MySQL"
-    "docker compose exec db mysql -uroot -prootpassword #{app_name}_development"
+    "docker compose exec db sh -c 'mysql -uroot -p\"$$MYSQL_ROOT_PASSWORD\" #{app_name}_development'"
   else
     "docker compose exec web bin/rails dbconsole --include-password"
   end
 
+  urls = ['App:      http://localhost:$$(sed -n "s/^APP_PORT=//p" .env)']
+  urls << 'Frontend: http://localhost:$$(sed -n "s/^VITE_PORT=//p" .env)' if IS_SPA
+  urls << "Database: 127.0.0.1:$$(sed -n \"s/^DB_PORT=//p\" .env)" if DB_PORT_DEFAULT
+  urls_recipe = urls.map { |u| "\t@echo \"#{u}\"" }.join("\n")
+
   template_file "Makefile", <<~MAKEFILE
-    .PHONY: help up down build logs shell console db migrate rollback seed test lint
+    # Every target that uses Docker first runs bin/docker-env: it creates .env (random passwords)
+    # if missing and moves a host port that is already in use to the next free one.
+    .DEFAULT_GOAL := help
+    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes#{IS_SPA ? " frontend-install frontend-lint frontend-test" : ""}
 
     help: ## Show this help
     \t@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\\033[36m%-20s\\033[0m %s\\n", $$1, $$2}'
 
-    up: ## Start all services
+    env: ## Create .env if missing and pick free host ports
+    \t@bin/docker-env
+
+    urls: env ## Print the local URLs
+    #{urls_recipe}
+
+    up: env ## Start all services (foreground)
+    \t@$(MAKE) --no-print-directory urls
     \tdocker compose up
 
-    up-d: ## Start all services in background
-    \tdocker compose up -d
+    up-d: env ## Start all services in background and wait until they are ready
+    \tdocker compose up -d --wait
+    \t@$(MAKE) --no-print-directory urls
 
     down: ## Stop all services
     \tdocker compose down
 
-    down-v: ## Stop and remove volumes (full reset)
+    down-v: ## Stop and remove volumes (full reset, deletes the database)
     \tdocker compose down -v
 
-    build: ## Rebuild Docker images
+    build: env ## Rebuild Docker images
     \tdocker compose build
 
     logs: ## Tail logs for all services
     \tdocker compose logs -f
 
-    shell: ## Open bash shell in web container
+    shell: env ## Open bash shell in web container
     \tdocker compose exec web bash
 
-    console: ## Open Rails console
+    console: env ## Open Rails console
     \tdocker compose exec web bin/rails console
 
-    db-console: ## Open database console
+    db-console: env ## Open database console
     \t#{make_db_console}
 
-    setup: ## Create, migrate and seed the database (safe to re-run)
+    setup: env ## Create, migrate and seed the database (safe to re-run)
     \tdocker compose run --rm web bin/rails db:prepare
 
-    migrate: ## Run pending migrations
+    migrate: env ## Run pending migrations
     \tdocker compose run --rm web bin/rails db:migrate
 
-    rollback: ## Rollback last migration
+    rollback: env ## Rollback last migration
     \tdocker compose run --rm web bin/rails db:rollback
 
-    seed: ## Run db/seeds.rb
+    seed: env ## Run db/seeds.rb
     \tdocker compose run --rm web bin/rails db:seed
 
-    test: ## Run RSpec test suite
+    test: env ## Run RSpec test suite
     \tdocker compose --profile test run --rm test
 
-    test-smoke: ## Run smoke tests only
+    test-smoke: env ## Run smoke tests only
     \tdocker compose run --rm -e RAILS_ENV=test web bash -c "bin/rails db:prepare && bundle exec rspec spec/smoke/ --format documentation"
 
-    lint: ## Run RuboCop
+    lint: env ## Run RuboCop
     \tdocker compose run --rm web bundle exec rubocop
 
-    lint-fix: ## Run RuboCop with auto-fix
+    lint-fix: env ## Run RuboCop with auto-fix
     \tdocker compose run --rm web bundle exec rubocop -a
 
-    audit: ## Run security audits (brakeman + bundler-audit)
+    audit: env ## Run security audits (brakeman + bundler-audit)
     \tdocker compose run --rm web bash -c "bundle exec brakeman --no-pager && bundle exec bundler-audit check --update"
 
-    routes: ## Print Rails routes
+    routes: env ## Print Rails routes
     \tdocker compose run --rm web bin/rails routes
-    #{IS_SPA ? "\nfrontend-install: ## Install npm packages\n\tdocker compose run --rm vite npm install\n\nfrontend-lint: ## Run ESLint\n\tdocker compose run --rm vite npm run lint\n" : ""}
+    #{IS_SPA ? "\nfrontend-install: env ## Install npm packages\n\tdocker compose run --rm vite npm install\n\nfrontend-lint: env ## Run ESLint\n\tdocker compose run --rm vite npm run lint\n\nfrontend-test: env ## Run Vitest once\n\tdocker compose run --rm vite npm test -- --run\n" : ""}
   MAKEFILE
 end
 
@@ -1511,31 +1535,91 @@ end
 # Step 10: .env files
 # ──────────────────────────────────────────────────────────────────────────────
 
-db_env_vars = if DB_CHOICE == "PostgreSQL"
-  "DATABASE_HOST=localhost\nDATABASE_USER=postgres\nDATABASE_PASSWORD=postgres"
-elsif DB_CHOICE == "MySQL"
-  "DATABASE_HOST=localhost\nDATABASE_USER=root\nDATABASE_PASSWORD=rootpassword"
-else
-  ""
+# .env.example is committed: placeholders only. `bin/docker-env` (run by `make up`) copies it to .env
+# with random values for every "generate-me" and moves busy host ports to the next free one.
+env_lines = ["# Copied to .env by bin/docker-env (make up), which fills in \"generate-me\" values and",
+             "# moves a host port that is already in use to the next free one. .env is not in git.",
+             "",
+             "# Host ports (bound to 127.0.0.1)",
+             "APP_PORT=3000"]
+env_lines << "DB_PORT=#{DB_PORT_DEFAULT}" if DB_PORT_DEFAULT
+env_lines << "REDIS_PORT=6379" if USE_SIDEKIQ
+env_lines << "VITE_PORT=#{vite_port}" if IS_SPA
+env_lines += ["", "# Application", "RAILS_ENV=development", "SECRET_KEY_BASE=generate-me"]
+case DB_CHOICE
+when "PostgreSQL"
+  env_lines += ["", "# Database (inside Docker, DATABASE_HOST is set to db by docker-compose.yml)",
+                "DATABASE_HOST=localhost", "DATABASE_USER=postgres", "DATABASE_PASSWORD=generate-me"]
+when "MySQL"
+  env_lines += ["", "# Database (inside Docker, DATABASE_HOST is set to db by docker-compose.yml)",
+                "DATABASE_HOST=localhost", "DATABASE_USER=root", "DATABASE_PASSWORD=generate-me"]
 end
+env_lines += ["REDIS_URL=redis://localhost:6379/0"] if USE_SIDEKIQ
+env_lines += ["", "# CORS (comma-separated, production)", "ALLOWED_ORIGINS=https://yourdomain.com",
+              "", "# Optional", "RAILS_MASTER_KEY="]
+template_file ".env.example", env_lines.join("\n") + "\n"
 
-generated_secret = SecureRandom.hex(64)
+if DOCKER_SETUP
+  template_file "bin/docker-env", <<~'SH'
+    #!/bin/sh
+    # Prepares .env for Docker (run by `make up` and the other make targets):
+    #  1. Creates .env from .env.example if it is missing, with a random value for every "generate-me".
+    #  2. Checks the host ports in .env (APP_PORT, DB_PORT, REDIS_PORT, VITE_PORT). A port that is
+    #     already in use by another program or project is moved to the next free one and saved in .env.
+    #     Ports held by this project's own running containers are left alone.
+    # Needs only sh, awk and nc (or bash) — nothing to install.
+    set -e
+    cd "$(dirname "$0")/.."
 
-template_file ".env.example", <<~ENV
-  # Application
-  RAILS_ENV=development
-  SECRET_KEY_BASE=#{generated_secret}
+    get_var() { sed -n "s/^$1=//p" .env | tail -n 1; }
+    set_var() {
+      awk -v k="$1" -v v="$2" 'BEGIN { FS = OFS = "=" } $1 == k { print k "=" v; next } { print }' .env > .env.tmp
+      mv .env.tmp .env
+    }
+    random_hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
+    port_in_use() {
+      if command -v nc >/dev/null 2>&1; then
+        nc -z -w 1 127.0.0.1 "$1" >/dev/null 2>&1
+      else
+        bash -c ": </dev/tcp/127.0.0.1/$1" >/dev/null 2>&1
+      fi
+    }
 
-  # Database
-  #{db_env_vars}
-  #{USE_SIDEKIQ ? "REDIS_URL=redis://localhost:6379/0" : ""}
+    if [ ! -f .env ]; then
+      cp .env.example .env
+      for key in $(sed -n 's/^\([A-Z_]*\)=generate-me$/\1/p' .env); do
+        if [ "$key" = SECRET_KEY_BASE ]; then set_var "$key" "$(random_hex 64)"; else set_var "$key" "$(random_hex 16)"; fi
+      done
+      echo "Created .env with new random passwords."
+    fi
 
-  # CORS (comma-separated for production)
-  ALLOWED_ORIGINS=https://yourdomain.com
+    running=$(docker compose ps --services --status running 2>/dev/null || true)
+    for pair in APP_PORT:web DB_PORT:db REDIS_PORT:redis VITE_PORT:vite; do
+      var=${pair%%:*}
+      service=${pair#*:}
+      port=$(get_var "$var")
+      [ -n "$port" ] || continue
+      # Our own container is using it
+      if printf '%s\n' "$running" | grep -qx "$service"; then continue; fi
 
-  # Optional
-  RAILS_MASTER_KEY=
-ENV
+      wanted=$port
+      tries=0
+      while port_in_use "$port" || [ -n "$(grep -E "^[A-Z_]+_PORT=$port\$" .env | grep -v "^$var=")" ]; do
+        port=$((port + 1))
+        tries=$((tries + 1))
+        if [ "$tries" -gt 100 ]; then
+          echo "No free port found for $var (tried $wanted-$port). Set it in .env." >&2
+          exit 1
+        fi
+      done
+      if [ "$port" != "$wanted" ]; then
+        set_var "$var" "$port"
+        echo "Port $wanted ($var) is already in use: using $port (saved in .env)."
+      fi
+    done
+  SH
+  run "chmod +x bin/docker-env"
+end
 
 append_to_file ".gitignore", <<~TEXT
 
@@ -2263,7 +2347,7 @@ after_bundle do
       ### Direct DB access
 
       ```bash
-      docker compose exec db mysql -uroot -prootpassword #{app_name}_development
+      docker compose exec db sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" #{app_name}_development'
       ```
     MD
   else
@@ -2360,35 +2444,27 @@ after_bundle do
     cd #{app_name}
     ```
 
-    2. Copy env file and fill in values:
+    2. Build and start all services (the first run creates `.env` with random passwords):
 
     ```bash
-    cp .env.example .env
+    make up-d
     ```
 
-    3. Build and start all services:
+    It prints the local URLs. Host ports come from `.env` (`APP_PORT`, `DB_PORT`, ...) and are bound to
+    127.0.0.1. If a port is already in use (e.g. by another project), the next free one is picked and saved
+    in `.env`; `make urls` shows the current ones.
+
+    > `.env` is created once. The database volume keeps the password it was created with: if you delete
+    > `.env`, also run `make down-v` (deletes the database) before `make up-d`.
+
+    3. Verify everything works — run smoke tests:
 
     ```bash
-    docker compose build
-    docker compose up -d
+    make test-smoke
+    #{IS_SPA && USE_VITEST ? "make frontend-test" : ""}
     ```
 
-    4. Create and migrate the database:
-
-    ```bash
-    docker compose run --rm web bin/rails db:create db:migrate db:seed
-    ```
-
-    5. Verify everything works — run smoke tests:
-
-    ```bash
-    docker compose run --rm -e RAILS_ENV=test web bash -c "bin/rails db:prepare && bundle exec rspec spec/smoke/ --format documentation"
-    #{IS_SPA && USE_VITEST ? "docker compose run --rm vite npm test -- --run src/tests/smoke/" : ""}
-    ```
-
-    #{IS_SPA ? "Visit: http://localhost:3000 (API) and http://localhost:#{vite_port} (frontend)" : "Visit: http://localhost:3000"}
-
-    #{DOCKER_SETUP ? "**Using the Makefile:** `make setup`, `make up`, `make test-smoke` — run `make help` for all commands." : ""}
+    Run `make help` for all commands.
 
     ---
 
@@ -2825,21 +2901,12 @@ after_bundle do
 
   if DOCKER_SETUP
     say "\n\e[1m📦 Start with Docker:\e[0m"
-    say "  1. cp .env.example .env"
-    say "  2. docker compose build"
-    say "  3. docker compose up -d"
-    say "  4. docker compose logs -f web          # watch for 'Listening on'"
-    if IS_SPA
-      say "\n  Visit: http://localhost:3000 (API) | http://localhost:#{vite_port} (frontend)"
-    else
-      say "\n  Visit: http://localhost:3000"
-    end
+    say "  cd #{app_name}"
+    say "  make up-d        # creates .env (random passwords, free ports), starts everything, prints the URLs"
 
     say "\n\e[1m🧪 Verify setup (Docker):\e[0m"
-    say "  docker compose run --rm -e RAILS_ENV=test web bash -c 'bin/rails db:prepare && bundle exec rspec spec/smoke/ --format documentation'"
-    if IS_SPA && USE_VITEST
-      say "  docker compose run --rm vite npm test -- --run src/tests/smoke/"
-    end
+    say "  make test-smoke"
+    say "  make frontend-test" if IS_SPA && USE_VITEST
   end
 
   if LOCAL_SETUP
