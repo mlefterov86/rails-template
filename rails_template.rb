@@ -766,10 +766,10 @@ docker_base_tag = case DOCKER_BASE
 
 # Build Dockerfile.dev package-install commands based on DOCKER_BASE (Alpine vs Debian)
 dev_sys_packages = if DOCKER_BASE == "alpine"
-  db_pkgs = { "PostgreSQL" => "postgresql-dev postgresql-client", "MySQL" => "mysql-dev mysql-client", "SQLite" => "" }[DB_CHOICE]
+  db_pkgs = { "PostgreSQL" => "postgresql-dev postgresql-client", "MySQL" => "mysql-dev mysql-client", "SQLite" => "sqlite" }[DB_CHOICE]
   "RUN apk add --no-cache build-base curl git vips-dev yaml-dev pkgconf #{db_pkgs}".strip
 else
-  db_pkgs = { "PostgreSQL" => "libpq-dev postgresql-client", "MySQL" => "libmariadb-dev default-mysql-client", "SQLite" => "" }[DB_CHOICE]
+  db_pkgs = { "PostgreSQL" => "libpq-dev postgresql-client", "MySQL" => "libmariadb-dev default-mysql-client", "SQLite" => "sqlite3" }[DB_CHOICE]
   <<~SH.strip
     RUN apt-get update -qq && \\
         apt-get install --no-install-recommends -y \\
@@ -980,7 +980,7 @@ compose << "  test:"
 compose << "    build:"
 compose << "      context: ."
 compose << "      dockerfile: Dockerfile.dev"
-compose << '    command: bash -c "bundle exec rails db:create db:migrate RAILS_ENV=test && bundle exec rspec"'
+compose << '    command: bash -c "bin/rails db:prepare && bundle exec rspec"'
 compose << "    volumes:"
 compose << "      - .:/app"
 compose << "      - gem_cache:/usr/local/bundle"
@@ -992,12 +992,10 @@ unless DB_CHOICE == "SQLite"
 end
 compose << "    environment:"
 if DB_CHOICE == "PostgreSQL"
-  compose << "      DATABASE_URL: postgres://postgres:postgres@db:5432/#{app_name}_test"
   compose << "      DATABASE_HOST: db"
   compose << "      DATABASE_USER: postgres"
   compose << "      DATABASE_PASSWORD: postgres"
 elsif DB_CHOICE == "MySQL"
-  compose << "      DATABASE_URL: mysql2://root:rootpassword@db:3306/#{app_name}_test"
   compose << "      DATABASE_HOST: db"
   compose << "      DATABASE_USER: root"
   compose << "      DATABASE_PASSWORD: rootpassword"
@@ -1042,13 +1040,7 @@ end # DOCKER_SETUP
 # ──────────────────────────────────────────────────────────────────────────────
 
 if DOCKER_SETUP
-  make_db_console = if DB_CHOICE == "PostgreSQL"
-    "docker compose exec db psql -U postgres -d #{app_name}_development"
-  elsif DB_CHOICE == "MySQL"
-    "docker compose exec db mysql -u app -ppassword #{app_name}_development"
-  else
-    "docker compose exec web bash -c 'sqlite3 db/development.sqlite3'"
-  end
+  make_db_console = "docker compose exec web bin/rails dbconsole --include-password"
 
   template_file "Makefile", <<~MAKEFILE
     .PHONY: help up down build logs shell console db migrate rollback seed test lint
@@ -1078,25 +1070,25 @@ if DOCKER_SETUP
     \tdocker compose exec web bash
 
     console: ## Open Rails console
-    \tdocker compose exec web rails console
+    \tdocker compose exec web bin/rails console
 
     db-console: ## Open database console
     \t#{make_db_console}
 
-    setup: ## First-time setup: create and migrate database
-    \tdocker compose run --rm web rails db:create db:migrate db:seed
+    setup: ## Create, migrate and seed the database (safe to re-run)
+    \tdocker compose run --rm web bin/rails db:prepare
 
     migrate: ## Run pending migrations
-    \tdocker compose run --rm web rails db:migrate
+    \tdocker compose run --rm web bin/rails db:migrate
 
     rollback: ## Rollback last migration
-    \tdocker compose run --rm web rails db:rollback
+    \tdocker compose run --rm web bin/rails db:rollback
 
     seed: ## Run db/seeds.rb
-    \tdocker compose run --rm web rails db:seed
+    \tdocker compose run --rm web bin/rails db:seed
 
     test: ## Run RSpec test suite
-    \tdocker compose --profile test run test
+    \tdocker compose --profile test run --rm test
 
     test-smoke: ## Run smoke tests only
     \tdocker compose run --rm web bash -c "RAILS_ENV=test bundle exec rspec spec/smoke/ --format documentation"
@@ -1111,7 +1103,7 @@ if DOCKER_SETUP
     \tdocker compose run --rm web bash -c "bundle exec brakeman --no-pager && bundle exec bundler-audit check --update"
 
     routes: ## Print Rails routes
-    \tdocker compose run --rm web rails routes
+    \tdocker compose run --rm web bin/rails routes
     #{IS_SPA ? "\nfrontend-install: ## Install npm packages\n\tdocker compose run --rm vite npm install\n\nfrontend-lint: ## Run ESLint\n\tdocker compose run --rm vite npm run lint\n" : ""}
   MAKEFILE
 end
@@ -2167,7 +2159,7 @@ after_bundle do
       One-off build:
 
       ```bash
-      docker compose run web rails tailwindcss:build
+      docker compose run --rm web bin/rails tailwindcss:build
       ```
     MD
   else
@@ -2189,9 +2181,9 @@ after_bundle do
       Create and migrate:
 
       ```bash
-      docker compose run web rails db:create
-      docker compose run web rails db:migrate
-      docker compose run web rails db:seed
+      docker compose run --rm web bin/rails db:create
+      docker compose run --rm web bin/rails db:migrate
+      docker compose run --rm web bin/rails db:seed
       ```
 
       ### Migrations
@@ -2199,37 +2191,37 @@ after_bundle do
       Generate a migration:
 
       ```bash
-      docker compose run web rails generate migration AddColumnToTable column:type
+      docker compose run --rm web bin/rails generate migration AddColumnToTable column:type
       ```
 
       Run pending migrations:
 
       ```bash
-      docker compose run web rails db:migrate
+      docker compose run --rm web bin/rails db:migrate
       ```
 
       Rollback last migration:
 
       ```bash
-      docker compose run web rails db:rollback
+      docker compose run --rm web bin/rails db:rollback
       ```
 
       Rollback N steps:
 
       ```bash
-      docker compose run web rails db:rollback STEP=3
+      docker compose run --rm web bin/rails db:rollback STEP=3
       ```
 
       Show migration status:
 
       ```bash
-      docker compose run web rails db:migrate:status
+      docker compose run --rm web bin/rails db:migrate:status
       ```
 
       Reset (drop + create + migrate + seed):
 
       ```bash
-      docker compose run web rails db:reset
+      docker compose run --rm web bin/rails db:reset
       ```
 
       ### Direct DB access
@@ -2248,8 +2240,8 @@ after_bundle do
 
       ```bash
       docker compose up db -d
-      docker compose run web rails db:create
-      docker compose run web rails db:migrate
+      docker compose run --rm web bin/rails db:create
+      docker compose run --rm web bin/rails db:migrate
       ```
 
       ### Migrations
@@ -2257,37 +2249,37 @@ after_bundle do
       Generate a migration:
 
       ```bash
-      docker compose run web rails generate migration AddColumnToTable column:type
+      docker compose run --rm web bin/rails generate migration AddColumnToTable column:type
       ```
 
       Run pending migrations:
 
       ```bash
-      docker compose run web rails db:migrate
+      docker compose run --rm web bin/rails db:migrate
       ```
 
       Rollback last migration:
 
       ```bash
-      docker compose run web rails db:rollback
+      docker compose run --rm web bin/rails db:rollback
       ```
 
       Show migration status:
 
       ```bash
-      docker compose run web rails db:migrate:status
+      docker compose run --rm web bin/rails db:migrate:status
       ```
 
       Reset (drop + create + migrate + seed):
 
       ```bash
-      docker compose run web rails db:reset
+      docker compose run --rm web bin/rails db:reset
       ```
 
       ### Direct DB access
 
       ```bash
-      docker compose exec db mysql -u app -ppassword #{app_name}_development
+      docker compose exec web bin/rails dbconsole --include-password
       ```
     MD
   else
@@ -2297,7 +2289,7 @@ after_bundle do
       ### Initial setup
 
       ```bash
-      docker compose run web rails db:create db:migrate db:seed
+      docker compose run --rm web bin/rails db:create db:migrate db:seed
       ```
 
       ### Migrations
@@ -2305,25 +2297,25 @@ after_bundle do
       Generate a migration:
 
       ```bash
-      docker compose run web rails generate migration AddColumnToTable column:type
+      docker compose run --rm web bin/rails generate migration AddColumnToTable column:type
       ```
 
       Run pending migrations:
 
       ```bash
-      docker compose run web rails db:migrate
+      docker compose run --rm web bin/rails db:migrate
       ```
 
       Rollback last migration:
 
       ```bash
-      docker compose run web rails db:rollback
+      docker compose run --rm web bin/rails db:rollback
       ```
 
       Show migration status:
 
       ```bash
-      docker compose run web rails db:migrate:status
+      docker compose run --rm web bin/rails db:migrate:status
       ```
     MD
   end
@@ -2347,7 +2339,7 @@ after_bundle do
     Inspect queues via Rails console:
 
     ```bash
-    docker compose run web rails console
+    docker compose run --rm web bin/rails console
     ```
 
     Then inside the console:
@@ -2400,7 +2392,7 @@ after_bundle do
     4. Create and migrate the database:
 
     ```bash
-    docker compose run --rm web rails db:create db:migrate db:seed
+    docker compose run --rm web bin/rails db:create db:migrate db:seed
     ```
 
     5. Verify everything works — run smoke tests:
@@ -2526,13 +2518,13 @@ after_bundle do
     Rails console:
 
     ```bash
-    docker compose exec web rails console
+    docker compose exec web bin/rails console
     ```
 
     Or for a one-off container:
 
     ```bash
-    docker compose run --rm web rails console
+    docker compose run --rm web bin/rails console
     ```
 
     ---
@@ -2557,7 +2549,7 @@ after_bundle do
     Run ALL tests:
 
     ```bash
-    docker compose --profile test run test
+    docker compose --profile test run --rm test
     ```
 
     Run smoke tests only (recommended after fresh setup):
@@ -2718,31 +2710,31 @@ after_bundle do
     Model + migration:
 
     ```bash
-    docker compose run web rails generate model Post title:string body:text user:references
+    docker compose run --rm web bin/rails generate model Post title:string body:text user:references
     ```
 
     Controller:
 
     ```bash
-    docker compose run web rails generate controller Api::V1::Posts index show create update destroy
+    docker compose run --rm web bin/rails generate controller Api::V1::Posts index show create update destroy
     ```
 
     Full scaffold (use sparingly):
 
     ```bash
-    docker compose run web rails generate scaffold Post title:string body:text
+    docker compose run --rm web bin/rails generate scaffold Post title:string body:text
     ```
 
     RSpec files for an existing model:
 
     ```bash
-    docker compose run web rails generate rspec:model Post
+    docker compose run --rm web bin/rails generate rspec:model Post
     ```
 
     FactoryBot factory:
 
     ```bash
-    docker compose run web rails generate factory_bot:model Post
+    docker compose run --rm web bin/rails generate factory_bot:model Post
     ```
 
     ---
