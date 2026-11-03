@@ -180,7 +180,8 @@ DB_CHOICE = ask_choice_with_desc(
   key: "DB"
 )
 DB_ADAPTER = { "PostgreSQL" => "pg", "MySQL" => "mysql2", "SQLite" => "sqlite3" }[DB_CHOICE]
-DB_IMAGE   = { "PostgreSQL" => "postgres:16", "MySQL" => "mysql:8.4", "SQLite" => nil }[DB_CHOICE]
+DB_IMAGE   = { "PostgreSQL" => "postgres:18", "MySQL" => "mysql:9.7", "SQLite" => nil }[DB_CHOICE]
+REDIS_IMAGE = "redis:8-alpine"
 
 # Frontend (only for SPA)
 if IS_SPA
@@ -840,18 +841,21 @@ unless DB_CHOICE == "SQLite"
     compose << "      MYSQL_PASSWORD: rootpassword"
   end
   compose << "    volumes:"
-  compose << "      - #{DB_CHOICE.downcase}_data:/var/lib/#{DB_CHOICE == "PostgreSQL" ? "postgresql/data" : "mysql"}"
+  # PostgreSQL 18+ images keep data in /var/lib/postgresql/<major>/docker, so mount the parent directory
+  compose << "      - #{DB_CHOICE.downcase}_data:/var/lib/#{DB_CHOICE == "PostgreSQL" ? "postgresql" : "mysql"}"
   compose << "    ports:"
   compose << "      - \"#{DB_CHOICE == "PostgreSQL" ? "5432:5432" : "3306:3306"}\""
+  # Check over TCP (127.0.0.1), not the unix socket: during the first start the image runs a
+  # temporary init server on the socket only, and a socket check would report "healthy" too early.
   compose << "    healthcheck:"
   if DB_CHOICE == "PostgreSQL"
-    compose << '      test: ["CMD-SHELL", "pg_isready -U postgres"]'
+    compose << '      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]'
   elsif DB_CHOICE == "MySQL"
-    compose << '      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-prootpassword"]'
+    compose << '      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-prootpassword"]'
   end
   compose << "      interval: 5s"
   compose << "      timeout: 5s"
-  compose << "      retries: 5"
+  compose << "      retries: 30"
   compose << ""
 end
 
@@ -947,8 +951,10 @@ if USE_SIDEKIQ
   compose << "      - .:/app"
   compose << "      - gem_cache:/usr/local/bundle"
   compose << "    depends_on:"
-  compose << "      - web"
-  compose << "      - redis"
+  compose << "      web:"
+  compose << "        condition: service_started"
+  compose << "      redis:"
+  compose << "        condition: service_healthy"
   compose << "    environment:"
   compose << "      REDIS_URL: redis://redis:6379/0"
   compose << "      RAILS_ENV: development"
@@ -956,11 +962,16 @@ if USE_SIDEKIQ
   compose << "    tty: true"
   compose << ""
   compose << "  redis:"
-  compose << "    image: redis:7-alpine"
+  compose << "    image: #{REDIS_IMAGE}"
   compose << "    ports:"
   compose << '      - "6379:6379"'
   compose << "    volumes:"
   compose << "      - redis_data:/data"
+  compose << "    healthcheck:"
+  compose << '      test: ["CMD", "redis-cli", "ping"]'
+  compose << "      interval: 5s"
+  compose << "      timeout: 5s"
+  compose << "      retries: 10"
   compose << ""
 end
 
@@ -1700,7 +1711,7 @@ run "mkdir -p .github/workflows"
 ci_db_service = if DB_CHOICE == "PostgreSQL"
   <<~YAML
     postgres:
-          image: postgres:16
+          image: postgres:18
           env:
             POSTGRES_USER: postgres
             POSTGRES_PASSWORD: postgres
@@ -1708,7 +1719,7 @@ ci_db_service = if DB_CHOICE == "PostgreSQL"
           ports:
             - 5432:5432
           options: >-
-            --health-cmd pg_isready
+            --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
             --health-interval 10s
             --health-timeout 5s
             --health-retries 5
@@ -1716,7 +1727,7 @@ ci_db_service = if DB_CHOICE == "PostgreSQL"
 elsif DB_CHOICE == "MySQL"
   <<~YAML
     mysql:
-          image: mysql:8.4
+          image: mysql:9.7
           env:
             MYSQL_ROOT_PASSWORD: rootpassword
             MYSQL_DATABASE: #{app_name}_test
@@ -1725,7 +1736,7 @@ elsif DB_CHOICE == "MySQL"
           ports:
             - 3306:3306
           options: >-
-            --health-cmd "mysqladmin ping"
+            --health-cmd "mysqladmin ping -h 127.0.0.1 -prootpassword"
             --health-interval 10s
             --health-timeout 5s
             --health-retries 5
