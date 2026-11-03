@@ -196,6 +196,10 @@ while true; do
     RAILS_FLAGS+=("--api")
   fi
 
+  if [[ "$APP_TYPE" == "Monolith (Rails-native frontend)" ]]; then
+    RAILS_FLAGS+=("--css" "tailwind")
+  fi
+
   if [[ "$APP_TYPE" == "SPA (React + Vite frontend)" ]]; then
     RAILS_FLAGS+=("--skip-hotwire" "--skip-javascript")
   fi

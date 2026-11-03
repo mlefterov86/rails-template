@@ -176,6 +176,7 @@ loop do
   end
 
   rails_flags.push("--api") if app_type == "API Only"
+  rails_flags.push("--css", "tailwind") if app_type == "Monolith (Rails-native frontend)"
 
   if app_type == "SPA (React + Vite frontend)"
     rails_flags.push("--skip-hotwire", "--skip-javascript")
