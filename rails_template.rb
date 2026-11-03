@@ -329,7 +329,6 @@ add_gem "tailwindcss-rails" if IS_MONO
 
 add_gem "rack-cors" unless IS_MONO # CORS for API/SPA cross-origin requests
 add_gem "strong_migrations"        # safe migrations
-add_gem "dotenv-rails", groups: %i[development test] # load .env in development/test
 
 add_gem "ransack"            if USE_RANSACK
 add_gem "kaminari"           if USE_PAGINATION
@@ -338,6 +337,7 @@ add_gem "jsonapi-serializer" if USE_SERIALIZER
 add_gem "sidekiq"            if USE_SIDEKIQ
 
 gem_group :development, :test do
+  gem "dotenv-rails" # load .env in development/test
   gem "rspec-rails"
   gem "factory_bot_rails"
   gem "faker"
@@ -355,46 +355,35 @@ end
 # Step 3: RuboCop configuration
 # ──────────────────────────────────────────────────────────────────────────────
 
+# Keep the Rails default style (rubocop-rails-omakase, matches the code Rails generates)
+# and add the RSpec / FactoryBot cops.
 template_file ".rubocop.yml", <<~YAML
-  require:
-    - rubocop-rails
+  # Omakase Ruby styling for Rails (the Rails default), plus RSpec and FactoryBot cops
+  inherit_gem:
+    rubocop-rails-omakase: rubocop.yml
+
+  plugins:
     - rubocop-rspec
-    - rubocop-performance
+    - rubocop-rspec_rails
+    - rubocop-factory_bot
 
   AllCops:
-    NewCops: enable
     TargetRubyVersion: #{CURRENT_RUBY_VERSION.to_f}
+    NewCops: enable
     Exclude:
-      - "db/schema.rb"
-      - "db/migrate/**/*"
+      - "db/*schema.rb"
       - "bin/**/*"
       - "vendor/**/*"
       - "node_modules/**/*"
-      - ".git/**/*"
+      - "tmp/**/*"
 
-  Style/Documentation:
-    Enabled: false
-
-  Style/FrozenStringLiteralComment:
+  # Omakase disables cops by default; turn on the RSpec / FactoryBot departments
+  RSpec:
     Enabled: true
-    EnforcedStyle: always
-
-  Metrics/BlockLength:
-    Exclude:
-      - "spec/**/*"
-      - "config/routes.rb"
-
-  Metrics/MethodLength:
-    Max: 20
-
-  Rails/FilePath:
-    EnforcedStyle: arguments
-
-  RSpec/ExampleLength:
-    Max: 20
-
-  RSpec/MultipleExpectations:
-    Max: 5
+  RSpecRails:
+    Enabled: true
+  FactoryBot:
+    Enabled: true
 YAML
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -450,7 +439,7 @@ template_file "spec/rails_helper.rb", <<~RUBY
   end
 
   RSpec.configure do |config|
-    config.fixture_paths = [Rails.root.join("spec/fixtures")]
+    config.fixture_paths = [ Rails.root.join("spec/fixtures") ]
     config.use_transactional_fixtures = false
     config.infer_spec_type_from_file_location!
     config.filter_rails_from_backtrace!
@@ -469,7 +458,7 @@ template_file "spec/support/database_cleaner.rb", <<~RUBY
       DatabaseCleaner.clean_with(:truncation)
     end
 
-    config.around(:each) do |example|
+    config.around do |example|
       DatabaseCleaner.cleaning { example.run }
     end
   end
@@ -1091,7 +1080,7 @@ if DOCKER_SETUP
     \tdocker compose --profile test run --rm test
 
     test-smoke: ## Run smoke tests only
-    \tdocker compose run --rm web bash -c "RAILS_ENV=test bundle exec rspec spec/smoke/ --format documentation"
+    \tdocker compose run --rm -e RAILS_ENV=test web bash -c "bin/rails db:prepare && bundle exec rspec spec/smoke/ --format documentation"
 
     lint: ## Run RuboCop
     \tdocker compose run --rm web bundle exec rubocop
@@ -1906,15 +1895,23 @@ after_bundle do
     # Smoke test — proves FactoryBot and Faker are wired correctly.
     # Run with: bundle exec rspec spec/smoke/ --format documentation
 
-    RSpec.describe "FactoryBot smoke test" do
-      it "loads FactoryBot syntax methods" do
+    RSpec.describe FactoryBot do
+      it "makes build available in specs" do
         expect(respond_to?(:build)).to be true
+      end
+
+      it "makes create available in specs" do
         expect(respond_to?(:create)).to be true
       end
 
-      it "Faker generates non-empty strings" do
-        expect(Faker::Name.name).not_to be_empty
-        expect(Faker::Internet.email).to include("@")
+      describe "with Faker" do
+        it "generates names" do
+          expect(Faker::Name.name).not_to be_empty
+        end
+
+        it "generates emails" do
+          expect(Faker::Internet.email).to include("@")
+        end
       end
     end
   RUBY
@@ -2398,7 +2395,7 @@ after_bundle do
     5. Verify everything works — run smoke tests:
 
     ```bash
-    docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rails db:create db:migrate && bundle exec rspec spec/smoke/ --format documentation"
+    docker compose run --rm -e RAILS_ENV=test web bash -c "bin/rails db:prepare && bundle exec rspec spec/smoke/ --format documentation"
     #{IS_SPA && USE_VITEST ? "docker compose run --rm vite npm test -- --run src/tests/smoke/" : ""}
     ```
 
@@ -2555,7 +2552,7 @@ after_bundle do
     Run smoke tests only (recommended after fresh setup):
 
     ```bash
-    docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rspec spec/smoke/ --format documentation"
+    docker compose run --rm -e RAILS_ENV=test web bash -c "bin/rails db:prepare && bundle exec rspec spec/smoke/ --format documentation"
     ```
 
     Run a specific file:
@@ -2800,6 +2797,10 @@ after_bundle do
     Configure `config/deploy.yml` before first deploy.
   MD
 
+  # Files from other generators (e.g. devise:install) don't follow the omakase style:
+  # apply RuboCop's safe autocorrections so a fresh app passes `make lint`.
+  run "bin/rubocop -a --format quiet"
+
   # Git init — skip husky on initial commit (no code to lint yet)
   git :init
   git add: "."
@@ -2822,7 +2823,7 @@ after_bundle do
     end
 
     say "\n\e[1m🧪 Verify setup (Docker):\e[0m"
-    say "  docker compose run --rm web bash -c 'RAILS_ENV=test bundle exec rails db:create db:migrate && bundle exec rspec spec/smoke/ --format documentation'"
+    say "  docker compose run --rm -e RAILS_ENV=test web bash -c 'bin/rails db:prepare && bundle exec rspec spec/smoke/ --format documentation'"
     if IS_SPA && USE_VITEST
       say "  docker compose run --rm vite npm test -- --run src/tests/smoke/"
     end
