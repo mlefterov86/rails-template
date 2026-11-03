@@ -2784,6 +2784,29 @@ after_bundle do
   # The generated React files come from templates with conditional lines: format them once.
   run "npx prettier --write app/javascript --log-level warn", abort_on_failure: true if IS_SPA && USE_PRETTIER
 
+  # ──────────────────────────────────────────────────────────────────────────
+  # Verify the result — `rails new` keeps going when an install step fails,
+  # so check the key files and that the app boots, and stop loudly if not.
+  # ──────────────────────────────────────────────────────────────────────────
+  required_files = %w[
+    Gemfile.lock config/database.yml .rubocop.yml .env.example
+    spec/rails_helper.rb spec/smoke/rails_smoke_spec.rb app/controllers/health_controller.rb
+    .github/workflows/ci.yml
+  ]
+  required_files += %w[Dockerfile Dockerfile.dev docker-compose.yml Makefile] if DOCKER_SETUP
+  required_files += %w[config/importmap.rb app/javascript/application.js app/assets/tailwind/application.css] if IS_MONO
+  required_files += %w[package.json package-lock.json vite.config.ts eslint.config.js app/javascript/src/main.tsx] if IS_SPA
+  missing = required_files.reject { |f| File.exist?(f) }
+  unless missing.empty?
+    say "\n  ✗ Setup is incomplete, missing: #{missing.join(", ")}", :red
+    say "    Look for errors in the output above.", :red
+    exit 1
+  end
+
+  # Boots the app and loads every autoloaded constant (e.g. a controller calling a missing method)
+  rails_command "zeitwerk:check", abort_on_failure: true
+  rails_command %(runner "ApplicationController; HealthController"), abort_on_failure: true
+
   # Files from other generators (e.g. devise:install) don't follow the omakase style:
   # apply RuboCop's safe autocorrections so a fresh app passes `make lint`.
   run "bin/rubocop -a --format quiet"
