@@ -40,14 +40,53 @@ PROMPT = TTY::Prompt.new(interrupt: :exit)
 # Helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Simple choice from a plain array of strings — arrow-key navigation.
-def ask_choice(question, choices)
-  PROMPT.select("\n#{question}", choices, cycle: true, show_help: :always)
+# Answers can also come from ENV, for non-interactive runs (tests, CI, scripts):
+#   TEMPLATE_<KEY>=yes|no     e.g. TEMPLATE_SIDEKIQ=no (see the `key:` of each question)
+#   TEMPLATE_DEFAULTS=yes     use the default for every question that has no ENV answer
+# Without a terminal (TTY) and without an answer, the template stops instead of guessing.
+
+def interactive?
+  $stdin.tty?
+end
+
+def use_defaults?
+  %w[1 y yes true].include?(ENV["TEMPLATE_DEFAULTS"].to_s.strip.downcase)
+end
+
+def stop_without_answer(var)
+  say "\n  ✗ No terminal to ask the question, and #{var} is not set.", :red
+  say "    Set #{var} (or TEMPLATE_DEFAULTS=yes to accept the defaults) and run again.", :red
+  exit 1
+end
+
+def env_yes_no(key)
+  value = ENV["TEMPLATE_#{key}"].to_s.strip.downcase
+  return nil if value.empty?
+  return true if %w[1 y yes true].include?(value)
+  return false if %w[0 n no false].include?(value)
+
+  say "\n  ✗ TEMPLATE_#{key} must be yes or no (got #{ENV["TEMPLATE_#{key}"].inspect}).", :red
+  exit 1
 end
 
 # Choice from [label, description] pairs.
 # Renders label in white + description in grey, navigable with arrow keys.
-def ask_choice_with_desc(question, choices_with_desc)
+# The ENV value (if any) must be one of the labels.
+def ask_choice_with_desc(question, choices_with_desc, key:)
+  labels = choices_with_desc.map(&:first)
+  value = ENV["TEMPLATE_#{key}"].to_s.strip
+  unless value.empty?
+    return value if labels.include?(value)
+
+    say "\n  ✗ TEMPLATE_#{key}=#{value.inspect} is not one of: #{labels.join(" | ")}", :red
+    exit 1
+  end
+  if use_defaults?
+    say "  #{question} #{labels.first} (default)"
+    return labels.first
+  end
+  stop_without_answer("TEMPLATE_#{key}") unless interactive?
+
   choices_map = choices_with_desc.each_with_object({}) do |(label, desc), hash|
     display = "#{label}\n     \e[90m#{desc}\e[0m"
     hash[display] = label
@@ -56,9 +95,20 @@ def ask_choice_with_desc(question, choices_with_desc)
 end
 
 # Yes/No question with optional description hint shown above.
-def yes_no(question, description: nil)
+def yes_no(question, key:, description: nil, default: true)
+  answer = env_yes_no(key)
+  unless answer.nil?
+    say "  #{question} #{answer ? "yes" : "no"} (TEMPLATE_#{key})"
+    return answer
+  end
+  if use_defaults?
+    say "  #{question} #{default ? "yes" : "no"} (default)"
+    return default
+  end
+  stop_without_answer("TEMPLATE_#{key}") unless interactive?
+
   hint = description ? "\e[90m  #{description}\e[0m\n" : ""
-  PROMPT.yes?("#{hint}#{question}", default: true)
+  PROMPT.yes?("#{hint}#{question}", default: default)
 end
 
 def template_file(filename, content)
@@ -78,52 +128,56 @@ say "  Ruby #{CURRENT_RUBY_VERSION} / Rails #{CURRENT_RAILS_VERSION}"
 say "=" * 70
 
 # Setup mode
-SETUP_MODE = ENV.fetch("TEMPLATE_SETUP_MODE", nil) || ask_choice_with_desc(
+SETUP_MODE = ask_choice_with_desc(
   "Where will you develop?",
   [
     ["Local only",            "Gems and commands run directly on your machine. Faster iteration, but requires Ruby and the database installed locally."],
     ["Docker only",           "Everything runs inside containers. Zero host dependencies — ideal for onboarding and CI. Generates a Makefile that wraps all Docker commands."],
     ["Both (local + Docker)", "Local development with Docker for DB and services. Most flexible — run commands either way."],
-  ]
+  ],
+  key: "SETUP_MODE"
 )
 LOCAL_SETUP  = SETUP_MODE == "Local only"  || SETUP_MODE == "Both (local + Docker)"
 DOCKER_SETUP = SETUP_MODE == "Docker only" || SETUP_MODE == "Both (local + Docker)"
 
 # Docker base image (only when Docker setup is selected)
 if DOCKER_SETUP
-  DOCKER_BASE = ENV.fetch("TEMPLATE_DOCKER_BASE", nil) || ask_choice_with_desc(
+  DOCKER_BASE = ask_choice_with_desc(
     "Which Docker base image for Ruby?",
     [
       ["slim",   "Debian without extras (~200MB). Recommended — small image, no issues with native gems. You explicitly install only what you need."],
       ["full",   "Full Debian (~1GB). Everything pre-installed. Convenient for debugging, but heavy for production builds."],
       ["alpine", "Alpine Linux (~60MB). Smallest option, but musl libc can break native gems (pg, nokogiri, image_processing). Avoid for Rails production."],
-    ]
+    ],
+    key: "DOCKER_BASE"
   )
 else
   DOCKER_BASE = "slim"
 end
 
 # App type
-APP_TYPE = ENV.fetch("TEMPLATE_APP_TYPE", nil) || ask_choice_with_desc(
+APP_TYPE = ask_choice_with_desc(
   "What type of application are you building?",
   [
     ["API Only",                         "Rails backend only — pure JSON API, no frontend. Best for microservices or when the frontend lives in a separate repo."],
     ["Monolith (Rails-native frontend)", "Rails + Hotwire (Turbo + Stimulus) + Tailwind. Classic Rails approach — server-rendered HTML with minimal JS. Fast to build CRUD apps."],
     ["SPA (React + Vite frontend)",      "Rails API + separate React/TypeScript frontend served by Vite. Best for rich, highly interactive UIs."],
-  ]
+  ],
+  key: "APP_TYPE"
 )
 IS_API   = APP_TYPE == "API Only"
 IS_SPA   = APP_TYPE == "SPA (React + Vite frontend)"
 IS_MONO  = APP_TYPE == "Monolith (Rails-native frontend)"
 
 # Database
-DB_CHOICE = ENV.fetch("TEMPLATE_DB", nil) || ask_choice_with_desc(
+DB_CHOICE = ask_choice_with_desc(
   "Which database?",
   [
     ["PostgreSQL", "Recommended for production. Supports JSON columns, full-text search, UUID primary keys. The Rails ecosystem standard."],
     ["MySQL",      "Widely used, solid performance. Fewer advanced features than PostgreSQL but a good choice if your team already knows it."],
     ["SQLite",     "Zero configuration — single file on disk. Good for prototypes and development only. Not suitable for production with concurrent users."],
-  ]
+  ],
+  key: "DB"
 )
 DB_ADAPTER = { "PostgreSQL" => "pg", "MySQL" => "mysql2", "SQLite" => "sqlite3" }[DB_CHOICE]
 DB_IMAGE   = { "PostgreSQL" => "postgres:16", "MySQL" => "mysql:8.4", "SQLite" => nil }[DB_CHOICE]
@@ -134,34 +188,42 @@ if IS_SPA
 
   USE_REACT_QUERY = yes_no(
     "⚛️  (React) Include TanStack Query?",
+    key: "REACT_QUERY",
     description: "Server state management — caches API requests, auto-refetch, loading/error states. Replaces manual useEffect + fetch calls."
   )
   USE_ZUSTAND = yes_no(
     "⚛️  (React) Include Zustand?",
+    key: "ZUSTAND",
     description: "Minimal client state management for UI state, auth, toasts. Simpler than Redux, more powerful than Context."
   )
   USE_HOOK_FORM = yes_no(
     "⚛️  (React) Include React Hook Form + Zod?",
+    key: "HOOK_FORM",
     description: "React Hook Form handles forms with minimal re-renders. Zod validates schemas with full TypeScript type inference. Great combo for complex forms."
   )
   USE_RADIX = yes_no(
     "⚛️  (React) Include Radix UI Themes?",
+    key: "RADIX",
     description: "Accessible component library — Button, Dialog, Dropdown, etc. ARIA compliant by default. Styled but fully customisable."
   )
   USE_MSW = yes_no(
     "🧪 (React) Include MSW (Mock Service Worker)?",
+    key: "MSW",
     description: "Intercepts HTTP requests at the Service Worker level. Enables testing without a real backend and frontend dev without API dependency."
   )
   USE_VITEST = yes_no(
     "🧪 (React) Include Vitest + Testing Library?",
+    key: "VITEST",
     description: "Vitest is a fast Vite-native test runner. Testing Library renders components and simulates real user interactions."
   )
   USE_HUSKY = yes_no(
     "🔧 (React) Include Husky (git hooks)?",
+    key: "HUSKY",
     description: "Runs lint + format automatically before every commit via lint-staged. Prevents low-quality JS/TS code from entering the repo."
   )
   USE_PRETTIER = yes_no(
     "🔧 (React) Include Prettier?",
+    key: "PRETTIER",
     description: "Auto-formats JS/TS/CSS/JSON. Eliminates style debates in code review. Works well alongside ESLint."
   )
 end
@@ -171,22 +233,27 @@ say "\n\e[33m── 💎 Backend extras (Ruby gems) ─────────�
 # Backend extras
 USE_RANSACK = yes_no(
   "💎 (Ruby) Include Ransack?",
+  key: "RANSACK",
   description: "Generates search and sort queries from URL params. Ideal for admin panels and API filtering. Example: ?q[name_cont]=john"
 )
 USE_PAGINATION = yes_no(
   "💎 (Ruby) Include Kaminari?",
+  key: "KAMINARI",
   description: "Most popular pagination gem for Rails. Clean API — Model.page(1).per(25). Works with ActiveRecord, JSON APIs, and views out of the box."
 )
 USE_AUTH = yes_no(
   "💎 (Ruby) Include Devise?",
+  key: "DEVISE",
   description: "Full authentication system — registration, login, password reset, email confirmation. The most widely used auth gem in Rails."
 )
 USE_SERIALIZER = yes_no(
   "💎 (Ruby) Include jsonapi-serializer?",
+  key: "JSONAPI_SERIALIZER",
   description: "Serialiser for JSON:API format. Controls which attributes and relationships are exposed in API responses. Faster than JBuilder for complex objects."
 )
 USE_SIDEKIQ = yes_no(
   "💎 (Ruby) Include Sidekiq? (replaces solid_queue)",
+  key: "SIDEKIQ",
   description: "Background job processor backed by Redis. More mature than solid_queue with a rich web UI. Choose it if you already use Redis or need advanced job scheduling."
 )
 
@@ -223,7 +290,7 @@ be << "Sidekiq" if USE_SIDEKIQ
 say "  💎 Backend:   #{be.empty? ? "(no optional extras)" : be.join(", ")}"
 say "─" * 70
 
-unless PROMPT.yes?("\nProceed with this configuration?")
+unless yes_no("\nProceed with this configuration?", key: "CONFIRM")
   say "\n  Cancelled.", :red
   exit 1
 end
@@ -488,7 +555,15 @@ create_file "spec/requests/.keep"
 # ──────────────────────────────────────────────────────────────────────────────
 
 vite_port = if IS_SPA
-  PROMPT.ask("Vite dev server port?", default: "3036").strip
+  port = ENV["TEMPLATE_VITE_PORT"].to_s.strip
+  if port.empty?
+    port = if interactive? && !use_defaults?
+             PROMPT.ask("Vite dev server port?", default: "3036").to_s.strip
+           else
+             "3036"
+           end
+  end
+  port
 else
   "3036"
 end
