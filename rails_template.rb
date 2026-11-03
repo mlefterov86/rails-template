@@ -830,8 +830,7 @@ unless DB_CHOICE == "SQLite"
   elsif DB_CHOICE == "MySQL"
     compose << "      MYSQL_ROOT_PASSWORD: rootpassword"
     compose << "      MYSQL_DATABASE: #{app_name}_development"
-    compose << "      MYSQL_USER: root"
-    compose << "      MYSQL_PASSWORD: rootpassword"
+    # The app connects as root; MYSQL_USER cannot be "root" (the image refuses to start)
   end
   compose << "    volumes:"
   # PostgreSQL 18+ images keep data in /var/lib/postgresql/<major>/docker, so mount the parent directory
@@ -1033,7 +1032,13 @@ end # DOCKER_SETUP
 # ──────────────────────────────────────────────────────────────────────────────
 
 if DOCKER_SETUP
-  make_db_console = "docker compose exec web bin/rails dbconsole --include-password"
+  # MySQL: use the official client in the db container (the Debian client in the web image is
+  # MariaDB's, which rejects MySQL 9's self-signed TLS certificate)
+  make_db_console = if DB_CHOICE == "MySQL"
+    "docker compose exec db mysql -uroot -prootpassword #{app_name}_development"
+  else
+    "docker compose exec web bin/rails dbconsole --include-password"
+  end
 
   template_file "Makefile", <<~MAKEFILE
     .PHONY: help up down build logs shell console db migrate rollback seed test lint
@@ -1696,8 +1701,6 @@ elsif DB_CHOICE == "MySQL"
           env:
             MYSQL_ROOT_PASSWORD: rootpassword
             MYSQL_DATABASE: #{app_name}_test
-            MYSQL_USER: root
-            MYSQL_PASSWORD: rootpassword
           ports:
             - 3306:3306
           options: >-
@@ -2260,7 +2263,7 @@ after_bundle do
       ### Direct DB access
 
       ```bash
-      docker compose exec web bin/rails dbconsole --include-password
+      docker compose exec db mysql -uroot -prootpassword #{app_name}_development
       ```
     MD
   else
