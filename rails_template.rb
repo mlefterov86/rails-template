@@ -515,6 +515,10 @@ else
   "3036"
 end
 
+# SPA: the Vite dev server proxies /api and /health to http://web:3000 and the request reaches
+# Rails with "Host: web:3000". Allow that host in development (Host Authorization).
+environment 'config.hosts << "web"', env: "development" if IS_SPA
+
 # CORS is needed for API and SPA modes (cross-origin requests from separate frontend)
 # Monolith serves from same origin — not needed
 unless IS_MONO
@@ -1103,73 +1107,77 @@ end
 
 if IS_SPA
   # package.json
+  # Versions: latest stable as of 2026-11-03 (see docs/decisions.md D-009).
+  # TypeScript stays on 6.0: typescript-eslint supports TypeScript < 6.1.
   pkg_deps = {
-    "react" => "^19.0.0",
-    "react-dom" => "^19.0.0",
-    "react-router-dom" => "^7.0.0"
+    "react" => "^19.3.1",
+    "react-dom" => "^19.3.1",
+    "react-router" => "^8.5.1"
   }
-  pkg_deps["@tanstack/react-query"] = "^5.0.0"           if USE_REACT_QUERY
-  pkg_deps["@tanstack/react-query-devtools"] = "^5.0.0"  if USE_REACT_QUERY
-  pkg_deps["zustand"] = "^5.0.0"                         if USE_ZUSTAND
+  pkg_deps["@tanstack/react-query"] = "^5.105.3"           if USE_REACT_QUERY
+  pkg_deps["@tanstack/react-query-devtools"] = "^5.105.3"  if USE_REACT_QUERY
+  pkg_deps["zustand"] = "^5.0.16"                          if USE_ZUSTAND
   if USE_HOOK_FORM
-    pkg_deps["react-hook-form"] = "^7.0.0"
-    pkg_deps["@hookform/resolvers"] = "^5.0.0"
-    pkg_deps["zod"] = "^3.0.0"
+    pkg_deps["react-hook-form"] = "^7.91.0"
+    pkg_deps["@hookform/resolvers"] = "^7.0.1"
+    pkg_deps["zod"] = "^4.6.7"
   end
-  pkg_deps["@radix-ui/themes"] = "^3.0.0" if USE_RADIX
+  pkg_deps["@radix-ui/themes"] = "^3.3.0" if USE_RADIX
 
   pkg_dev_deps = {
-    "@vitejs/plugin-react" => "^4.0.0",
-    "vite" => "^6.0.0",
-    "typescript" => "~5.7.0",
-    "@types/react" => "^19.0.0",
-    "@types/react-dom" => "^19.0.0",
-    "tailwindcss" => "^4.0.0",
-    "@tailwindcss/vite" => "^4.0.0",
-    "eslint" => "^9.0.0",
-    "@typescript-eslint/eslint-plugin" => "^8.0.0",
-    "@typescript-eslint/parser" => "^8.0.0",
-    "eslint-plugin-react" => "^7.0.0",
-    "eslint-plugin-react-hooks" => "^5.0.0",
-    "eslint-plugin-react-refresh" => "^0.4.0",
-    "globals" => "^15.0.0"
+    "@vitejs/plugin-react" => "^6.2.1",
+    "vite" => "^8.3.5",
+    "typescript" => "~6.0.3",
+    "@types/react" => "^19.3.0",
+    "@types/react-dom" => "^19.3.0",
+    "tailwindcss" => "^4.3.4",
+    "@tailwindcss/vite" => "^4.3.4",
+    "eslint" => "^10.14.0",
+    "@eslint/js" => "^10.0.1",
+    "typescript-eslint" => "^8.72.1",
+    "eslint-plugin-react-hooks" => "^7.1.1",
+    "eslint-plugin-react-refresh" => "^0.5.7",
+    "globals" => "^17.14.0"
   }
 
   if USE_VITEST
-    pkg_dev_deps["vitest"] = "^3.0.0"
-    pkg_dev_deps["@vitest/ui"] = "^3.0.0"
-    pkg_dev_deps["@vitest/coverage-v8"] = "^3.0.0"
-    pkg_dev_deps["@testing-library/react"] = "^16.0.0"
-    pkg_dev_deps["@testing-library/jest-dom"] = "^6.0.0"
-    pkg_dev_deps["@testing-library/user-event"] = "^14.0.0"
-    pkg_dev_deps["jsdom"] = "^26.0.0"
+    pkg_dev_deps["vitest"] = "^5.1.0"
+    pkg_dev_deps["@vitest/ui"] = "^5.1.0"
+    pkg_dev_deps["@vitest/coverage-v8"] = "^5.1.0"
+    pkg_dev_deps["@testing-library/react"] = "^16.3.3"
+    pkg_dev_deps["@testing-library/dom"] = "^10.4.2"
+    pkg_dev_deps["@testing-library/jest-dom"] = "^7.0.1"
+    pkg_dev_deps["@testing-library/user-event"] = "^14.6.8"
+    pkg_dev_deps["jsdom"] = "^30.1.3"
   end
 
   if USE_MSW
-    pkg_dev_deps["msw"] = "^2.0.0"
+    pkg_dev_deps["msw"] = "^3.0.3"
   end
 
   if USE_PRETTIER
-    pkg_dev_deps["prettier"] = "^3.0.0"
-    pkg_dev_deps["prettier-plugin-tailwindcss"] = "^0.6.0"
+    pkg_dev_deps["prettier"] = "^3.9.10"
+    pkg_dev_deps["prettier-plugin-tailwindcss"] = "^0.8.1"
   end
 
   if USE_HUSKY
-    pkg_dev_deps["husky"] = "^9.0.0"
-    pkg_dev_deps["lint-staged"] = "^15.0.0"
+    pkg_dev_deps["husky"] = "^9.1.7"
+    pkg_dev_deps["lint-staged"] = "^17.6.0"
   end
 
   pkg_scripts = {
     "dev" => "vite",
     "build" => "tsc -b && vite build",
     "preview" => "vite preview",
-    "lint" => "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
-    "lint:fix" => "eslint . --ext ts,tsx --fix"
+    "typecheck" => "tsc -b",
+    "lint" => "eslint . --report-unused-disable-directives --max-warnings 0",
+    "lint:fix" => "eslint . --fix"
   }
   pkg_scripts["test"] = "vitest"                          if USE_VITEST
   pkg_scripts["test:ui"] = "vitest --ui"                  if USE_VITEST
   pkg_scripts["test:coverage"] = "vitest run --coverage"  if USE_VITEST
-  pkg_scripts["format"] = "prettier --write ."            if USE_PRETTIER
+  pkg_scripts["format"] = "prettier --write app/javascript"       if USE_PRETTIER
+  pkg_scripts["format:check"] = "prettier --check app/javascript" if USE_PRETTIER
   pkg_scripts["prepare"] = "husky"                        if USE_HUSKY
 
   require "json"
@@ -1189,8 +1197,8 @@ if IS_SPA
   template_file "package.json", JSON.pretty_generate(package_json)
 
   # vite.config.ts
-  vite_plugins = ["react()"]
-  vite_imports = ["import react from '@vitejs/plugin-react'"]
+  vite_plugins = ["react()", "tailwindcss()"]
+  vite_imports = ["import react from '@vitejs/plugin-react'", "import tailwindcss from '@tailwindcss/vite'"]
 
   vitest_config = if USE_VITEST
     <<~VITEST.chomp
@@ -1212,7 +1220,7 @@ if IS_SPA
   end
 
   template_file "vite.config.ts", <<~TS
-    #{USE_VITEST ? '/// <reference types="vitest" />' : ""}
+    #{USE_VITEST ? '/// <reference types="vitest/config" />' : ""}
     import { defineConfig } from 'vite'
     #{vite_imports.join("\n")}
 
@@ -1225,14 +1233,9 @@ if IS_SPA
         port: #{vite_port},
         strictPort: true,
         proxy: {
-          '/api': {
-            target: 'http://web:3000',
-            changeOrigin: true,
-          },
-          '/health': {
-            target: 'http://web:3000',
-            changeOrigin: true,
-          },
+          // Rails allows the "web" host in development (config/environments/development.rb)
+          '/api': 'http://web:3000',
+          '/health': 'http://web:3000',
         },
       },
       root: 'app/javascript',
@@ -1275,9 +1278,7 @@ if IS_SPA
         "noUnusedParameters": true,
         "noFallthroughCasesInSwitch": true,
         "noUncheckedIndexedAccess": true,
-        "paths": {
-          "@/*": ["./src/*"]
-        }
+        "types": ["vite/client"]
       },
       "include": ["app/javascript/src"]
     }
@@ -1296,27 +1297,13 @@ if IS_SPA
         "isolatedModules": true,
         "moduleDetection": "force",
         "noEmit": true,
-        "strict": true
+        "strict": true,
+        "types": []
       },
       "include": ["vite.config.ts"]
     }
   JSON
 
-  # tailwind.config.js
-  template_file "tailwind.config.js", <<~JS
-    /** @type {import('tailwindcss').Config} */
-    export default {
-      content: [
-        "./app/javascript/**/*.{js,jsx,ts,tsx}",
-        "./app/views/**/*.html.erb",
-      ],
-      darkMode: 'class',
-      theme: {
-        extend: {},
-      },
-      plugins: [],
-    }
-  JS
 
   # ESLint config
   template_file "eslint.config.js", <<~JS
@@ -1327,12 +1314,12 @@ if IS_SPA
     import tseslint from 'typescript-eslint'
 
     export default tseslint.config(
-      { ignores: ['dist', 'public/vite', 'node_modules'] },
+      { ignores: ['dist', 'public', 'node_modules', 'coverage', 'tmp', 'vendor', 'app/assets/builds'] },
       {
         extends: [js.configs.recommended, ...tseslint.configs.recommended],
         files: ['**/*.{ts,tsx}'],
         languageOptions: {
-          ecmaVersion: 2020,
+          ecmaVersion: 2022,
           globals: globals.browser,
         },
         plugins: {
@@ -1374,7 +1361,7 @@ if IS_SPA
   template_file "app/javascript/src/main.tsx", <<~TSX
     import { StrictMode } from 'react'
     import { createRoot } from 'react-dom/client'
-    import { BrowserRouter } from 'react-router-dom'
+    import { BrowserRouter } from 'react-router'
     #{USE_REACT_QUERY ? "import { QueryClient, QueryClientProvider } from '@tanstack/react-query'" : ""}
     #{USE_REACT_QUERY ? "import { ReactQueryDevtools } from '@tanstack/react-query-devtools'" : ""}
     #{USE_RADIX ? "import { Theme } from '@radix-ui/themes'\nimport '@radix-ui/themes/styles.css'" : ""}
@@ -1398,7 +1385,7 @@ if IS_SPA
   TSX
 
   template_file "app/javascript/src/App.tsx", <<~TSX
-    import { Routes, Route } from 'react-router-dom'
+    import { Routes, Route } from 'react-router'
 
     function App() {
       return (
@@ -1433,20 +1420,17 @@ if IS_SPA
 
   if USE_VITEST
     template_file "app/javascript/src/setupTests.ts", <<~TS
-      import '@testing-library/jest-dom'
+      import '@testing-library/jest-dom/vitest'
     TS
   end
 
   if USE_MSW
     template_file "app/javascript/src/mocks/handlers.ts", <<~TS
-      import { http, HttpResponse } from 'msw'
+      import type { RequestHandler } from 'msw'
 
-      export const handlers = [
-        // Example:
-        // http.get('/api/users', () => {
-        //   return HttpResponse.json([])
-        // }),
-      ]
+      // Example (add `import { http, HttpResponse } from 'msw'`):
+      //   http.get('/api/users', () => HttpResponse.json([])),
+      export const handlers: RequestHandler[] = []
     TS
 
     template_file "app/javascript/src/mocks/server.ts", <<~TS
@@ -1808,7 +1792,7 @@ if IS_SPA
     ci_yaml += <<~YAML
 
         - name: Check formatting
-          run: npm run format -- --check
+          run: npm run format:check
     YAML
   end
 
@@ -1939,7 +1923,7 @@ after_bundle do
 
       import { describe, it, expect } from 'vitest'
       import { render, screen } from '@testing-library/react'
-      import { MemoryRouter } from 'react-router-dom'
+      import { MemoryRouter } from 'react-router'
       import App from '../../App'
 
       describe('Vitest smoke test', () => {
@@ -2048,14 +2032,14 @@ after_bundle do
               useToastStore.getState().addToast({ message: 'Hello', type: 'success' })
             )
             expect(useToastStore.getState().toasts).toHaveLength(1)
-            expect(useToastStore.getState().toasts[0].message).toBe('Hello')
+            expect(useToastStore.getState().toasts[0]?.message).toBe('Hello')
           })
 
           it('removes a toast by id', () => {
             act(() =>
               useToastStore.getState().addToast({ message: 'Remove me', type: 'info' })
             )
-            const id = useToastStore.getState().toasts[0].id
+            const id = useToastStore.getState().toasts[0]?.id ?? ''
             act(() => useToastStore.getState().removeToast(id))
             expect(useToastStore.getState().toasts).toHaveLength(0)
           })
@@ -2137,7 +2121,7 @@ after_bundle do
       VITEST
       : "Vitest not configured for this project."}
 
-      #{USE_PRETTIER ? "### Code formatting\n\nFormat all files:\n\n```bash\nnpm run format\n```\n\nCI check only:\n\n```bash\nnpm run format -- --check\n```\n" : ""}
+      #{USE_PRETTIER ? "### Code formatting\n\nFormat all files:\n\n```bash\nnpm run format\n```\n\nCI check only:\n\n```bash\nnpm run format:check\n```\n" : ""}
 
       #{USE_HUSKY ? "### Git hooks (Husky)\nHusky runs `lint-staged` on every commit. To skip in emergencies:\n```bash\ngit commit --no-verify -m \"message\"\n```\n" : ""}
     MD
@@ -2796,6 +2780,9 @@ after_bundle do
 
     Configure `config/deploy.yml` before first deploy.
   MD
+
+  # The generated React files come from templates with conditional lines: format them once.
+  run "npx prettier --write app/javascript --log-level warn", abort_on_failure: true if IS_SPA && USE_PRETTIER
 
   # Files from other generators (e.g. devise:install) don't follow the omakase style:
   # apply RuboCop's safe autocorrections so a fresh app passes `make lint`.
