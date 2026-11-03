@@ -11,3 +11,6 @@ Thumbs.db
 
 # Local working notes (plan, phases, decisions, session log). Not committed.
 /docs/
+
+# Local Claude Code instructions. Not committed.
+/CLAUDE.md
