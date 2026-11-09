@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# =============================================================================
+# new-app — create a new Rails app with rails_template.rb, entirely in Docker
+# =============================================================================
+# The host needs only Docker (OrbStack / Docker Desktop), git and bash.
+# Ruby, Rails and Node run in the bootstrap image (bootstrap/Dockerfile).
+#
+# Usage:
+#   ./new-app                     # asks for the name/path
+#   ./new-app my_app              # in the current directory
+#   ./new-app ~/code/my_app       # in ~/code
+#
+# Non-interactive (tests, scripts): answer with TEMPLATE_* variables, e.g.
+#   TEMPLATE_APP_TYPE="API Only" TEMPLATE_DB=PostgreSQL TEMPLATE_DEFAULTS=yes ./new-app my_api
+# =============================================================================
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+IMAGE="rails-template-bootstrap"
+
+red()   { printf '\033[31m%s\033[0m\n' "$*"; }
+green() { printf '\033[32m%s\033[0m\n' "$*"; }
+die()   { red "  ✗ $*" >&2; exit 1; }
+
+# ── Docker ────────────────────────────────────────────────────────────────────
+command -v docker >/dev/null 2>&1 || die "Docker is not installed. Install OrbStack or Docker Desktop."
+docker info >/dev/null 2>&1 || die "Docker is not running. Start OrbStack / Docker Desktop and try again."
+
+# ── Name and directory ───────────────────────────────────────────────────────
+input="${1:-}"
+if [ -z "$input" ]; then
+  [ -t 0 ] || die "Usage: ./new-app NAME_OR_PATH"
+  read -r -p "  App name or path (e.g. my_app, ~/code/my_app): " input
+fi
+input="$(printf '%s' "$input" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's:/*$::')"
+[ -n "$input" ] || die "App name is required."
+case "$input" in "~"|"~/"*) input="$HOME${input#\~}" ;; esac
+
+name="$(basename "$input")"
+parent="$(dirname "$input")"
+[[ "$name" =~ ^[a-z][a-z0-9_]*$ ]] || die "App name '$name' is invalid: lowercase letters, numbers, underscores; must start with a letter."
+
+if [ ! -d "$parent" ]; then
+  if [ -t 0 ]; then
+    read -r -p "  Directory $parent does not exist. Create it? [y/N] " answer
+    case "$answer" in y|Y|yes|YES) mkdir -p "$parent" ;; *) die "Cancelled." ;; esac
+  else
+    die "Directory $parent does not exist."
+  fi
+fi
+parent="$(cd "$parent" && pwd)"
+[ ! -e "$parent/$name" ] || die "$parent/$name already exists."
+
+# ── Bootstrap image (cached after the first build) ───────────────────────────
+echo "  Preparing the bootstrap image (the first time takes a few minutes)..."
+if ! build_log="$(docker build -q -t "$IMAGE" "$REPO/bootstrap" 2>&1)"; then
+  printf '%s\n' "$build_log" >&2
+  die "Building the bootstrap image failed."
+fi
+
+# ── Run the generator in the container ───────────────────────────────────────
+run_args=(--rm
+  -v "$parent:/apps"
+  -v "$REPO:/template:ro"
+  -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)"
+  -e "HOST_APP_PATH=$parent/$name")
+# Interactive menus need a terminal
+if [ -t 0 ] && [ -t 1 ]; then run_args+=(-it); fi
+# Pass TEMPLATE_* answers through
+while IFS= read -r var; do run_args+=(-e "$var"); done < <(env | grep '^TEMPLATE_' || true)
+# The initial commit is made with the host's git identity
+git_name="$(git config --get user.name 2>/dev/null || true)"
+git_email="$(git config --get user.email 2>/dev/null || true)"
+if [ -n "$git_name" ]; then run_args+=(-e "GIT_AUTHOR_NAME=$git_name" -e "GIT_COMMITTER_NAME=$git_name"); fi
+if [ -n "$git_email" ]; then run_args+=(-e "GIT_AUTHOR_EMAIL=$git_email" -e "GIT_COMMITTER_EMAIL=$git_email"); fi
+
+docker run "${run_args[@]}" "$IMAGE" ruby /template/bootstrap/new_app.rb "$name"
