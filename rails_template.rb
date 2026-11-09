@@ -1,21 +1,23 @@
 # =============================================================================
 # Rails Application Template
 # =============================================================================
-# Usage:
-#   rails new my_app -d postgresql -m rails_template.rb
-#   rails new my_app --api -m rails_template.rb
+# Usage (from the repo root; everything runs in Docker, see bootstrap/):
+#   ./new-app ~/code/my_app
+#
+# Direct use inside the bootstrap image (the right `rails new` flags are needed):
+#   rails new my_app -d postgresql --api -m rails_template.rb                          # API
+#   rails new my_app -d postgresql --css tailwind -m rails_template.rb                 # Monolith
+#   rails new my_app -d postgresql --skip-hotwire --skip-javascript -m rails_template.rb  # SPA
 #
 # This template supports three modes:
 #   1. API Only          — Rails API + PostgreSQL/MySQL/SQLite
 #   2. Monolith          — Rails + Tailwind + Turbo + Stimulus (Rails-native)
 #   3. SPA               — Rails API + Vite + React + TypeScript + Tailwind v4
 #
-# Setup modes:
-#   Local      — gems installed on host machine
-#   Docker     — everything runs inside Docker, Makefile wraps all commands
-#   Both       — local + Docker
+# Generated apps are developed in Docker only (decision D-005): docker-compose.yml +
+# Makefile wrap every command; nothing is installed on the host.
 #
-# Ruby and Rails versions are detected automatically from the running runtime.
+# Ruby, Rails and Node versions are taken from the running runtime (the bootstrap image).
 # =============================================================================
 
 CURRENT_RUBY_VERSION  = RUBY_VERSION
@@ -25,13 +27,12 @@ CURRENT_RAILS_VERSION = Rails::VERSION::STRING
 # TTY::Prompt — arrow-key navigation
 # ──────────────────────────────────────────────────────────────────────────────
 
+# tty-prompt is in the bootstrap image; never install gems from the template
 begin
   require "tty-prompt"
 rescue LoadError
-  say "  Installing tty-prompt for interactive menus..."
-  Gem.install("tty-prompt", ">= 0.23") rescue system("gem install tty-prompt --quiet")
-  Gem.clear_paths
-  require "tty-prompt"
+  say "\n  ✗ tty-prompt is missing. Run the template with ./new-app (bootstrap image), or gem install tty-prompt.", :red
+  exit 1
 end
 
 PROMPT = TTY::Prompt.new(interrupt: :exit)
@@ -118,42 +119,26 @@ end
 # ──────────────────────────────────────────────────────────────────────────────
 # Step 1: Gather configuration choices
 # ──────────────────────────────────────────────────────────────────────────────
-# When invoked via create_app.sh, core choices arrive as ENV vars and the
-# template skips those prompts. When invoked directly with `rails new -m`,
-# it falls back to interactive prompts (backwards compatible).
+# When invoked via ./new-app, the choices that decide the `rails new` flags arrive as
+# ENV vars (TEMPLATE_APP_TYPE, TEMPLATE_DB, TEMPLATE_DOCKER_BASE) and are not asked again.
 
 say "\n" + "=" * 70
 say "  Rails Application Template — Interactive Setup"
 say "  Ruby #{CURRENT_RUBY_VERSION} / Rails #{CURRENT_RAILS_VERSION}"
 say "=" * 70
 
-# Setup mode
-SETUP_MODE = ask_choice_with_desc(
-  "Where will you develop?",
-  [
-    ["Local only",            "Gems and commands run directly on your machine. Faster iteration, but requires Ruby and the database installed locally."],
-    ["Docker only",           "Everything runs inside containers. Zero host dependencies — ideal for onboarding and CI. Generates a Makefile that wraps all Docker commands."],
-    ["Both (local + Docker)", "Local development with Docker for DB and services. Most flexible — run commands either way."],
-  ],
-  key: "SETUP_MODE"
-)
-LOCAL_SETUP  = SETUP_MODE == "Local only"  || SETUP_MODE == "Both (local + Docker)"
-DOCKER_SETUP = SETUP_MODE == "Docker only" || SETUP_MODE == "Both (local + Docker)"
+# Development happens in Docker only (D-005). DOCKER_SETUP stays as a flag for the Docker sections below.
+DOCKER_SETUP = true
 
-# Docker base image (only when Docker setup is selected)
-if DOCKER_SETUP
-  DOCKER_BASE = ask_choice_with_desc(
-    "Which Docker base image for Ruby?",
-    [
-      ["slim",   "Debian without extras (~200MB). Recommended — small image, no issues with native gems. You explicitly install only what you need."],
-      ["full",   "Full Debian (~1GB). Everything pre-installed. Convenient for debugging, but heavy for production builds."],
-      ["alpine", "Alpine Linux (~60MB). Smallest option, but musl libc can break native gems (pg, nokogiri, image_processing). Avoid for Rails production."],
-    ],
-    key: "DOCKER_BASE"
-  )
-else
-  DOCKER_BASE = "slim"
-end
+DOCKER_BASE = ask_choice_with_desc(
+  "Which Docker base image for Ruby?",
+  [
+    ["slim",   "Debian without extras (~200MB). Recommended — small image, no issues with native gems. You explicitly install only what you need."],
+    ["full",   "Full Debian (~1GB). Everything pre-installed. Convenient for debugging, but heavy for production builds."],
+    ["alpine", "Alpine Linux (~60MB). Smallest option, but musl libc can break native gems (pg, nokogiri, image_processing). Avoid for Rails production."],
+  ],
+  key: "DOCKER_BASE"
+)
 
 # App type
 APP_TYPE = ask_choice_with_desc(
@@ -266,10 +251,9 @@ USE_SIDEKIQ = yes_no(
 say "\n" + "─" * 70
 say "  \e[1mConfiguration Summary\e[0m"
 say "─" * 70
-say "  Setup mode:   #{SETUP_MODE}"
 say "  App type:     #{APP_TYPE}"
 say "  Database:     #{DB_CHOICE}"
-say "  Docker base:  #{DOCKER_SETUP ? DOCKER_BASE : "n/a (local only)"}"
+say "  Docker base:  #{DOCKER_BASE}"
 if IS_SPA
   fe = []
   fe << "TanStack Query" if USE_REACT_QUERY
@@ -297,12 +281,12 @@ unless yes_no("\nProceed with this configuration?", key: "CONFIRM")
   exit 1
 end
 
-# Warn only when running standalone (not via create_app.sh)
+# Warn only when running standalone (not via ./new-app)
 unless ENV["TEMPLATE_APP_TYPE"]
   if IS_API
-    say "\n\e[33m  TIP: For best results, use create_app.sh or pass: rails new NAME --api -m rails_template.rb\e[0m"
+    say "\n\e[33m  TIP: For best results, use ./new-app or pass: rails new NAME --api -m rails_template.rb\e[0m"
   elsif IS_SPA
-    say "\n\e[33m  TIP: For best results, use create_app.sh or pass: rails new NAME --skip-hotwire --skip-javascript -m rails_template.rb\e[0m"
+    say "\n\e[33m  TIP: For best results, use ./new-app or pass: rails new NAME --skip-hotwire --skip-javascript -m rails_template.rb\e[0m"
   end
 end
 
@@ -2148,24 +2132,15 @@ after_bundle do
 
       ### Start frontend only
 
-      Via Docker (recommended):
-
       ```bash
       docker compose up vite
-      ```
-
-      Locally (requires Node 20+):
-
-      ```bash
-      npm install
-      npm run dev
       ```
 
       ### Frontend URLs
       | Service      | URL                            |
       |--------------|--------------------------------|
-      | React app    | http://localhost:#{vite_port}          |
-      | Rails API    | http://localhost:3000          |
+      | React app    | http://localhost:VITE_PORT (`make urls`) |
+      | Rails API    | http://localhost:APP_PORT (`make urls`)  |
       | Vite proxy   | `/api/*` → `http://web:3000`  |
 
       ### Frontend tests (Vitest)
@@ -2421,7 +2396,7 @@ after_bundle do
     # #{app_name.tr("_-", " ").split.map(&:capitalize).join(" ")} — Developer Guide
 
     > Generated by `rails_template.rb` · #{Time.now.strftime("%Y-%m-%d")}
-    > App type: **#{APP_TYPE}** · Database: **#{DB_CHOICE}** · Setup: **#{SETUP_MODE}**
+    > App type: **#{APP_TYPE}** · Database: **#{DB_CHOICE}** · Development: **Docker only**
 
     ---
 
@@ -2429,13 +2404,15 @@ after_bundle do
 
     | Tool        | Version  | Required for |
     |-------------|----------|--------------|
-    #{DOCKER_SETUP ? "| Docker      | >= 24    | All Docker workflows |\n    | Docker Compose | >= 2.20 | All Docker workflows |" : ""}
-    #{LOCAL_SETUP ? "| Ruby        | #{CURRENT_RUBY_VERSION}    | Local development |" : ""}
-    #{(IS_SPA && LOCAL_SETUP) ? "| Node.js     | 20.x     | Frontend (SPA) |" : ""}
+    | Docker (OrbStack / Docker Desktop) | >= 24 | Everything: Ruby, Node and the database run in containers |
+    | Docker Compose | >= 2.20 | `docker compose` |
+    | git, make | any | Clone, `make` commands |
+
+    Nothing else is installed on the host (no Ruby, Node or database).
 
     ---
 
-    ## Quick Start — Docker (recommended)
+    ## Quick Start (Docker)
 
     1. Clone and enter the project:
 
@@ -2468,61 +2445,15 @@ after_bundle do
 
     ---
 
-    ## Quick Start — Local (without Docker)
-
-    1. Clone and enter the project:
-
-    ```bash
-    git clone <repo-url>
-    cd #{app_name}
-    ```
-
-    2. Install dependencies:
-
-    ```bash
-    bundle install
-    #{IS_SPA ? "npm install" : ""}
-    ```
-
-    3. Copy env file and fill in values:
-
-    ```bash
-    cp .env.example .env
-    ```
-
-    4. Create and migrate the database (make sure #{DB_CHOICE} is running locally#{DB_CHOICE == "PostgreSQL" ? " — `brew services start postgresql`" : DB_CHOICE == "MySQL" ? " — `brew services start mysql`" : ""}):
-
-    ```bash
-    rails db:create db:migrate db:seed
-    ```
-
-    5. Start the Rails server:
-
-    ```bash
-    rails server
-    ```
-    #{IS_SPA ? "\n    6. In a separate terminal, start Vite dev server:\n\n    ```bash\n    npm run dev\n    ```" : ""}
-    #{IS_MONO ? "\n    6. In a separate terminal, start Tailwind watcher:\n\n    ```bash\n    rails tailwindcss:watch\n    ```" : ""}
-
-    #{IS_SPA ? "7" : "6"}. Verify everything works — run smoke tests:
-
-    ```bash
-    RAILS_ENV=test rails db:create db:migrate
-    bundle exec rspec spec/smoke/ --format documentation
-    #{IS_SPA && USE_VITEST ? "npm test -- --run src/tests/smoke/" : ""}
-    ```
-
-    #{IS_SPA ? "Visit: http://localhost:3000 (API) and http://localhost:#{vite_port} (frontend)" : "Visit: http://localhost:3000"}
-
-    ---
-
     ## Docker Services
 
-    | Service    | Description                        | Port  |
+    Host ports come from `.env` (bound to 127.0.0.1); `make urls` prints the current ones.
+
+    | Service    | Description                        | Host port (default) |
     |------------|------------------------------------|-------|
-    | `web`      | Rails application                  | 3000  |
-    | `db`       | #{DB_CHOICE} database                    | #{DB_CHOICE == "PostgreSQL" ? "5432" : DB_CHOICE == "MySQL" ? "3306" : "—"}  |
-    #{IS_SPA ? "| `vite`     | React frontend (HMR)               | #{vite_port}  |\n" : ""}#{IS_MONO ? "| `tailwind` | CSS watcher                        | —     |\n" : ""}#{USE_SIDEKIQ ? "| `sidekiq`  | Background job worker              | —     |\n| `redis`    | Sidekiq queue store                | 6379  |\n" : ""}| `test`     | RSpec runner (profile: test)       | —     |
+    | `web`      | Rails application                  | `APP_PORT` (3000)  |
+    | `db`       | #{DB_CHOICE} database                    | #{DB_CHOICE == "PostgreSQL" ? "`DB_PORT` (5432)" : DB_CHOICE == "MySQL" ? "`DB_PORT` (3306)" : "—"}  |
+    #{IS_SPA ? "| `vite`     | React frontend (HMR)               | `VITE_PORT` (#{vite_port})  |\n" : ""}#{IS_MONO ? "| `tailwind` | CSS watcher                        | —     |\n" : ""}#{USE_SIDEKIQ ? "| `sidekiq`  | Background job worker              | —     |\n| `redis`    | Sidekiq queue store                | `REDIS_PORT` (6379)  |\n" : ""}| `test`     | RSpec runner (profile: test)       | —     |
 
     ### Useful Docker commands
 
@@ -2600,13 +2531,7 @@ after_bundle do
 
     ### RSpec (backend) — via Docker
 
-    First-time — create test database:
-
-    ```bash
-    docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rails db:create db:migrate"
-    ```
-
-    Run ALL tests:
+    Run ALL tests (prepares the test database first):
 
     ```bash
     docker compose --profile test run --rm test
@@ -2630,50 +2555,6 @@ after_bundle do
     docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rspec --tag smoke"
     ```
 
-    ### RSpec (backend) — locally
-
-    First-time — create test database (requires #{DB_CHOICE} running locally#{DB_CHOICE == "PostgreSQL" ? " — `brew services start postgresql`" : DB_CHOICE == "MySQL" ? " — `brew services start mysql`" : ""}):
-
-    ```bash
-    RAILS_ENV=test rails db:create db:migrate
-    ```
-
-    Run ALL tests:
-
-    ```bash
-    bundle exec rspec
-    ```
-
-    Run smoke tests only (recommended after fresh setup):
-
-    ```bash
-    bundle exec rspec spec/smoke/ --format documentation
-    ```
-
-    Run a specific file:
-
-    ```bash
-    bundle exec rspec spec/requests/health_spec.rb
-    ```
-
-    Useful options:
-
-    ```bash
-    bundle exec rspec --format progress    # compact dots output
-    ```
-
-    ```bash
-    bundle exec rspec --order random       # randomise order
-    ```
-
-    ```bash
-    bundle exec rspec --bisect             # find flaky test
-    ```
-
-    ```bash
-    bundle exec rspec --fail-fast          # stop on first failure
-    ```
-
     #{IS_SPA && USE_VITEST ? <<~VITEST_SECTION
     ### Vitest (frontend) — via Docker
 
@@ -2695,43 +2576,6 @@ after_bundle do
     docker compose run --rm vite npm run test:coverage
     ```
 
-    ### Vitest (frontend) — locally
-
-    Install deps (if not done yet):
-
-    ```bash
-    npm install
-    ```
-
-    Run ALL frontend tests:
-
-    ```bash
-    npm test -- --run
-    ```
-
-    Run smoke tests only (recommended after fresh setup):
-
-    ```bash
-    npm test -- --run src/tests/smoke/
-    ```
-
-    Run with UI dashboard (interactive):
-
-    ```bash
-    npm run test:ui
-    ```
-
-    Run with coverage report:
-
-    ```bash
-    npm run test:coverage
-    ```
-
-    Watch mode (re-runs on file change):
-
-    ```bash
-    npm test
-    ```
     VITEST_SECTION
     : ""}
 
@@ -2749,15 +2593,12 @@ after_bundle do
 
     #{DOCKER_SETUP ? "RuboCop — via Docker:\n\n    ```bash\n    docker compose run --rm web bundle exec rubocop\n    ```\n\n    Auto-fix safe offenses (Docker):\n\n    ```bash\n    docker compose run --rm web bundle exec rubocop -a\n    ```" : ""}
 
-    #{LOCAL_SETUP ? "RuboCop — locally:\n\n    ```bash\n    bundle exec rubocop\n    ```\n\n    Auto-fix safe offenses:\n\n    ```bash\n    bundle exec rubocop -a\n    ```\n\n    Auto-fix all (careful — review changes):\n\n    ```bash\n    bundle exec rubocop -A\n    ```" : ""}
 
     #{DOCKER_SETUP ? "Security audit (Docker):\n\n    ```bash\n    docker compose run --rm web bundle exec brakeman --no-pager\n    ```\n\n    ```bash\n    docker compose run --rm web bundle exec bundler-audit check --update\n    ```" : ""}
 
-    #{LOCAL_SETUP ? "Security audit (locally):\n\n    ```bash\n    bundle exec brakeman --no-pager\n    ```\n\n    ```bash\n    bundle exec bundler-audit check --update\n    ```" : ""}
 
     #{IS_SPA && DOCKER_SETUP ? "ESLint — via Docker:\n\n    ```bash\n    docker compose run --rm vite npm run lint\n    ```\n\n    Auto-fix (Docker):\n\n    ```bash\n    docker compose run --rm vite npm run lint:fix\n    ```" : ""}
 
-    #{IS_SPA && LOCAL_SETUP ? "ESLint — locally:\n\n    ```bash\n    npm run lint\n    ```\n\n    Auto-fix:\n\n    ```bash\n    npm run lint:fix\n    ```" : ""}
 
     #{frontend_section}
 
@@ -2899,66 +2740,13 @@ after_bundle do
   say "  ✓ Application setup complete!"
   say "=" * 70
 
-  if DOCKER_SETUP
-    say "\n\e[1m📦 Start with Docker:\e[0m"
-    say "  cd #{app_name}"
-    say "  make up-d        # creates .env (random passwords, free ports), starts everything, prints the URLs"
-
-    say "\n\e[1m🧪 Verify setup (Docker):\e[0m"
-    say "  make test-smoke"
-    say "  make frontend-test" if IS_SPA && USE_VITEST
-  end
-
-  if LOCAL_SETUP
-    say "\n\e[1m💻 Start locally:\e[0m"
-    say "  1. cp .env.example .env"
-    if DB_CHOICE != "SQLite"
-      say "  2. Make sure #{DB_CHOICE} is running#{DB_CHOICE == "PostgreSQL" ? " (brew services start postgresql)" : DB_CHOICE == "MySQL" ? " (brew services start mysql)" : ""}"
-    end
-    say "  #{DB_CHOICE != "SQLite" ? "3" : "2"}. rails db:create db:migrate db:seed"
-    say "  #{DB_CHOICE != "SQLite" ? "4" : "3"}. rails server"
-    if IS_SPA
-      say "  #{DB_CHOICE != "SQLite" ? "5" : "4"}. npm run dev                       # in a separate terminal"
-      say "\n  Visit: http://localhost:3000 (API) | http://localhost:#{vite_port} (frontend)"
-    elsif IS_MONO
-      say "  #{DB_CHOICE != "SQLite" ? "5" : "4"}. rails tailwindcss:watch            # in a separate terminal"
-      say "\n  Visit: http://localhost:3000"
-    else
-      say "\n  Visit: http://localhost:3000"
-    end
-
-    say "\n\e[1m🧪 Verify setup (locally):\e[0m"
-    say "  RAILS_ENV=test rails db:create db:migrate"
-    say "  bundle exec rspec spec/smoke/ --format documentation"
-    if IS_SPA && USE_VITEST
-      say "  npm test -- --run src/tests/smoke/"
-    end
-  end
-
-  if DOCKER_SETUP
-    say "\n\e[1m🔍 Code quality (Docker):\e[0m"
-    say "  docker compose run --rm web bundle exec rubocop"
-    if IS_SPA
-      say "  docker compose run --rm vite npm run lint"
-    end
-  end
-
-  if LOCAL_SETUP
-    say "\n\e[1m🔍 Code quality (locally):\e[0m"
-    say "  bundle exec rubocop"
-    if IS_SPA
-      say "  npm run lint"
-    end
-  end
-
-  if DOCKER_SETUP
-    say "\n\e[1m⚡ Makefile shortcuts:\e[0m"
-    say "  make setup       # create + migrate + seed DB"
-    say "  make up          # docker compose up"
-    say "  make test-smoke  # run smoke tests"
-    say "  make lint        # rubocop"
-    say "  make help        # see all commands"
-  end
+  say "\n\e[1m📦 Start:\e[0m"
+  say "  cd #{app_name}"
+  say "  make up-d          # creates .env (random passwords, free ports), starts everything, prints the URLs"
+  say "\n\e[1m🧪 Verify:\e[0m"
+  say "  make test-smoke"
+  say "  make frontend-test" if IS_SPA && USE_VITEST
+  say "\n\e[1m⚡ More:\e[0m make help     (test, lint, audit, console, db-console, logs, down, ...)"
 
   say "\n\e[1m📖 Full documentation:\e[0m DEVELOPMENT.md"
   say "\e[1m🔄 CI/CD:\e[0m .github/workflows/ci.yml"
