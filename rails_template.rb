@@ -316,6 +316,14 @@ add_gem "tailwindcss-rails" if IS_MONO
 add_gem "rack-cors" unless IS_MONO # CORS for API/SPA cross-origin requests
 add_gem "strong_migrations"        # safe migrations
 
+# Active Storage variants: the Rails 8.1 Gemfile has image_processing "~> 1.2", which has critical advisories
+# (GHSA-jm85-wxjw-3vv5, GHSA-v99p-m5vm-fqqc; fixed in >= 2.0.3). 2.x no longer depends on ruby-vips, which the
+# default :vips variant processor needs, so add it explicitly. require: false: image_processing loads vips when a
+# variant is processed; loading it at boot needs libvips, which the bootstrap image (rails new) does not have.
+gsub_file "Gemfile", /^gem "image_processing", "~> 1\.\d+"$/, 'gem "image_processing", "~> 2.0"'
+add_gem "image_processing", "~> 2.0"
+add_gem "ruby-vips", require: false
+
 add_gem "ransack"            if USE_RANSACK
 add_gem "kaminari"           if USE_PAGINATION
 add_gem "devise"             if USE_AUTH
