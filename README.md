@@ -1,408 +1,266 @@
-# Rails Application Template
+# Rails App Template
 
-An interactive, production-ready Rails application template that scaffolds a fully configured project in minutes. Choose your app type, database, frontend stack, and optional gems through an arrow-key navigable menu — the template handles everything else.
+Create a new, ready-to-work Rails application with one command, **entirely in Docker**: an API, a classic
+server-rendered app (Hotwire + Tailwind), or a Rails API with a React + Vite frontend. You answer a few questions;
+the result is a project with Docker Compose, a Makefile, tests, linting, CI and documentation, on the latest stable
+versions of Ruby, Rails, Node and the frontend tools.
 
-## Why This Exists
+**Nothing is installed on your computer** except Docker: Ruby, Rails, Node and the databases run in containers.
 
-Starting a new Rails project involves dozens of repetitive decisions and configurations:
+---
 
-- Setting up Docker for development
-- Configuring RSpec instead of MiniTest
-- Adding security gems (Brakeman, Bundler Audit, RuboCop)
-- Wiring up a React/Vite frontend with TypeScript
-- Creating proper `.gitattributes`, `.gitignore`, CI workflows
-- Writing `database.yml` that works in both Docker and local environments
-- Generating smoke tests to verify the setup works
+## Contents
 
-This template automates all of that. One command, answer a few questions, and you have a fully working project with Docker, tests, CI, documentation, and best practices baked in.
+- [Requirements](#requirements)
+- [Quick start (also on a new computer)](#quick-start-also-on-a-new-computer)
+- [What `./new-app` does, step by step](#what-new-app-does-step-by-step)
+- [The questions explained](#the-questions-explained)
+- [What you get](#what-you-get)
+- [Working with the generated app](#working-with-the-generated-app)
+- [Running without questions (scripts, tests)](#running-without-questions-scripts-tests)
+- [Versions](#versions)
+- [Troubleshooting](#troubleshooting)
+- [Known limitations](#known-limitations)
+- [Files in this repository](#files-in-this-repository)
 
-## What You Get
+---
 
-Every generated project includes:
+## Requirements
 
-| Category | What's included |
-|----------|----------------|
-| **Testing** | RSpec, FactoryBot, Faker, Shoulda Matchers, DatabaseCleaner, WebMock + smoke tests that verify everything works |
-| **Code Quality** | RuboCop + rubocop-rails + rubocop-rspec + rubocop-performance |
-| **Security** | Brakeman (static analysis), Bundler Audit (CVE scanning) |
-| **Docker** | Production multi-stage Dockerfile with jemalloc, Dockerfile.dev, docker-compose.yml with all services |
-| **CI/CD** | GitHub Actions workflow (lint, audit, test), Dependabot config |
-| **Deployment** | Kamal config with Thruster for HTTP caching |
-| **Documentation** | `DEVELOPMENT.md` with Docker + local setup instructions, test commands, and more |
-| **Version Management** | `.ruby-version`, `.node-version`, `.nvmrc`, `.tool-versions` for rbenv/rvm/asdf/mise/nvm/fnm |
-| **Git** | `.gitattributes` (line endings, binary detection, linguist hints), `.gitignore`, initial commit |
-| **Makefile** | Docker command shortcuts: `make setup`, `make test`, `make console`, etc. |
-| **Health Check** | `GET /health` endpoint with controller + smoke test |
-| **Environment** | `.env.example` with all variables, `dotenv-rails` for automatic loading |
+| Tool | Why |
+|---|---|
+| **Docker** with Docker Compose v2 (OrbStack, Docker Desktop, or Docker Engine on Linux) | Everything runs in containers |
+| **git** | Clone this repository; every new app gets its own git repository and first commit |
+| **bash** and **make** | `./new-app` is a bash script; the generated app is driven by `make` |
 
-## Quick Start
+No Ruby, Rails, Node or database is needed on your computer. (On macOS, git and make come with the Xcode Command
+Line Tools: `xcode-select --install`.)
 
-### Option 1: Ruby wrapper (recommended — arrow-key navigation)
+---
 
-```bash
-ruby create_app.rb
+## Quick start (also on a new computer)
+
+```sh
+git clone <this-repo-url> rails-template
+cd rails-template
+
+./new-app ~/code/my_app        # answer the questions (arrow keys + Enter)
+
+cd ~/code/my_app
+make up-d                      # creates .env, starts everything, waits until ready, prints the URLs
+make test-smoke                # 9 examples, 0 failures
 ```
 
-### Option 2: Bash wrapper (numbered menus, no Ruby deps for the wrapper itself)
+The first run of `./new-app` builds the bootstrap image and takes a few minutes; later runs reuse it.
+`./new-app my_app` creates the app in the current directory; `./new-app` without arguments asks for the name.
 
-```bash
-./create_app.sh
+App names: lowercase letters, numbers and underscores, starting with a letter (`my_shop`, `shop_api`).
+
+To start an existing generated app on another computer: `git clone <app-repo>`, `cd` into it, `make up-d`.
+
+---
+
+## What `./new-app` does, step by step
+
+1. **Checks Docker** is installed and running.
+2. **Checks the name and directory**: valid name, the parent directory exists (offers to create it), the app
+   directory does not exist yet.
+3. **Builds the bootstrap image** (`bootstrap/Dockerfile`: Ruby, Node, Rails, tty-prompt) or reuses it.
+4. **Asks the questions that decide the `rails new` flags** (inside the container): app type, database, base image
+   of the development container. Then shows a summary: *Proceed*, *Start over* or *Cancel*.
+5. **Runs `rails new`** with the right flags and `rails_template.rb`. The template asks the remaining questions
+   (optional gems, and frontend packages for an SPA), shows a configuration summary and asks to proceed.
+6. **The template sets up the project**: gems, RSpec, RuboCop, Docker files, Makefile, `.env.example`, CI, health
+   endpoint, smoke tests, `DEVELOPMENT.md` (see [What you get](#what-you-get)).
+7. **Checks the result**: key files exist for the chosen type, the app boots and loads (`zeitwerk:check`). If
+   anything is missing, it stops with an error instead of leaving a broken app.
+8. **Makes the first git commit** with your git name and email, and gives the files to your user.
+
+Nothing is started yet; `make up-d` in the new app does that.
+
+---
+
+## The questions explained
+
+### 1. What type of application?
+
+Where the user interface (HTML) lives and who builds it.
+
+| Choice | What it is | Node | Choose it for |
+|---|---|---|---|
+| **API Only** | Rails returns **JSON only**, no pages (`rails new --api`: lighter Rails, no views/cookies/assets). CORS is set up. The interface is a separate project (web app, mobile app, other shops). | no | A backend that serves one or more frontends, e.g. an API for several shops |
+| **Monolith (Rails-native frontend)** | Rails renders the HTML pages itself. Interactivity with **Hotwire** (Turbo: page parts update without reloads; Stimulus: small JS controllers) and styling with **Tailwind**. One project, the classic Rails way. | no | Web apps, admin panels, shops with server-rendered pages; fastest to build |
+| **SPA (React + Vite frontend)** | Rails is an API; the interface is a **React + TypeScript** app in `app/javascript/src` running in the browser. In development, **Vite** runs in its own container with hot reload and forwards `/api` to Rails. | yes | Very interactive interfaces (dashboards, editors) or when you want React |
+
+In short: API Only = no HTML here; Monolith = HTML from Rails; SPA = HTML from React in the browser.
+
+### 2. Which database?
+
+| Choice | Notes |
+|---|---|
+| **PostgreSQL** (recommended) | The Rails standard: JSON columns, full-text search, UUIDs. Image `postgres:18`. |
+| **MySQL** | Widely used. Image `mysql:9.7` (LTS). The app connects as root (local development). |
+| **SQLite** | No database server, a file in the project. For prototypes; not for production with many users. |
+
+### 3. Which base image for the development container?
+
+The Linux base of the **development** image (`Dockerfile.dev`), where `web`, `sidekiq` and the tests run.
+**The production `Dockerfile` always uses `slim`**, whatever you choose here.
+
+| Choice | Size | Notes |
+|---|---|---|
+| **slim** (recommended) | ~200 MB | Debian with only what the app needs. Compatible with all gems. **The only one tested.** |
+| **full** | ~1 GB | Debian with many tools preinstalled: handy for poking around in the container, slower to build. Not tested. |
+| **alpine** | ~60 MB | Smallest, but uses musl instead of glibc: native gems (`pg`, `nokogiri`) may fail to build. Not tested. |
+
+### 4. Summary: Proceed / Start over / Cancel
+
+*Start over* asks questions 1–3 again without restarting the script.
+
+### 5. Frontend packages (SPA only)
+
+React, Vite, TypeScript, Tailwind and ESLint are always included. Optional:
+
+| Package | What it does |
+|---|---|
+| **TanStack Query** | Server state: caches API requests, refetches, loading/error states (instead of `useEffect` + `fetch`). |
+| **Zustand** | Small client state store (UI state, auth, toasts). Adds an example toast store. |
+| **React Hook Form + Zod** | Forms with few re-renders + schema validation with TypeScript types. Adds an example schema. |
+| **Radix UI Themes** | Accessible ready-made components (Button, Dialog, Dropdown, ...). |
+| **MSW** | Mocks HTTP requests: test or build the frontend without a real backend. |
+| **Vitest + Testing Library** | Frontend unit tests that render components like a user would; adds smoke tests and `make frontend-test`. |
+| **Husky** | Git hook: lint + format the staged JS/TS files before every commit (lint-staged). |
+| **Prettier** | Formats JS/TS/CSS/JSON in `app/javascript` (`npm run format`, checked in CI). |
+
+### 6. Backend gems (all app types)
+
+| Gem | What it does |
+|---|---|
+| **Ransack** | Search and sort from URL params, e.g. `?q[name_cont]=john`. Good for admin panels and API filters. |
+| **Kaminari** | Pagination: `Model.page(1).per(25)`. Adds an initializer (25 per page, max 100). |
+| **Devise** | Authentication: sign up, log in, password reset, confirmation. Runs `devise:install`; create the model yourself with `bin/rails generate devise User`. |
+| **jsonapi-serializer** | JSON:API responses: choose which attributes and relations are exposed. |
+| **Sidekiq** | Background jobs on Redis with a web UI. Replaces Solid Queue as the Active Job backend and adds `sidekiq` + `redis` services. |
+
+Then the template shows a **configuration summary** and asks *Proceed with this configuration?*
+
+---
+
+## What you get
+
+Every generated app has:
+
+| Area | Included |
+|---|---|
+| **Docker** | `Dockerfile.dev` and `docker-compose.yml` (db, web, test; tailwind for a monolith; vite for an SPA; sidekiq + redis if chosen), healthchecks; production `Dockerfile` (multi-stage, jemalloc, Thruster) |
+| **Local setup** | `make up-d` creates `.env` with random passwords; ports bound to 127.0.0.1 and taken from `.env`; a busy port moves to the next free one (`bin/docker-env`) |
+| **Testing** | RSpec, FactoryBot, Faker, Shoulda Matchers, DatabaseCleaner, WebMock; smoke tests (`spec/smoke/`); for an SPA, Vitest smoke tests |
+| **Code quality** | RuboCop with the Rails default style (omakase) + RSpec/FactoryBot cops; a fresh app has 0 offenses |
+| **Security** | Brakeman, Bundler Audit (`make audit`), strong_migrations |
+| **CI** | GitHub Actions: audit, RuboCop, RSpec; for an SPA also ESLint, Prettier and Vitest (when chosen). No Dependabot config yet |
+| **Health** | `GET /health` (JSON) and Rails' `GET /up` |
+| **Docs** | `DEVELOPMENT.md`: how to run, test and work with the app in Docker |
+| **Deploy** | Kamal config (`config/deploy.yml`, needs your server details) |
+
+---
+
+## Working with the generated app
+
+All commands run in Docker through `make` (run `make help` in the app for the full list):
+
+| Command | What it does |
+|---|---|
+| `make up-d` | Start everything in the background, wait until ready, print the URLs |
+| `make up` / `make down` | Start in the foreground / stop (data is kept) |
+| `make urls` | Print the current local URLs |
+| `make setup` | Create, migrate and seed the database (safe to re-run) |
+| `make test` / `make test-smoke` | All RSpec tests / smoke tests only |
+| `make lint` / `make lint-fix` | RuboCop / with safe auto-fix |
+| `make audit` | Brakeman + Bundler Audit |
+| `make console` / `make db-console` / `make shell` | Rails console / database console / bash in the web container |
+| `make migrate` / `make rollback` / `make routes` / `make logs` | The usual Rails tasks and logs |
+| `make frontend-test` / `make frontend-lint` (SPA) | Vitest once / ESLint |
+| `make down-v` | Stop and **delete the volumes** (database included) |
+
+**Ports and `.env`:** `.env` is created on the first `make` command from `.env.example`, with random passwords.
+Host ports (`APP_PORT`, `DB_PORT`, `REDIS_PORT`, `VITE_PORT`) are bound to 127.0.0.1. If one is in use (for example
+by another project), the next free one is chosen and saved in `.env`, so several apps can run at the same time.
+`.env` is not in git.
+
+> The database keeps the password it was created with. If you delete `.env`, also run `make down-v` (deletes the
+> database) before `make up-d`.
+
+---
+
+## Running without questions (scripts, tests)
+
+Without a terminal, every question must be answered with an environment variable; a missing answer stops the run
+and names the variable.
+
+```sh
+TEMPLATE_APP_TYPE="API Only" TEMPLATE_DB=PostgreSQL TEMPLATE_DEFAULTS=yes ./new-app ~/code/my_api
 ```
 
-### Option 3: Direct template usage (advanced — you must pass correct flags manually)
-
-```bash
-rails new my_app -d postgresql --api -m rails_template.rb
-rails new my_app -d postgresql --skip-hotwire --skip-javascript -m rails_template.rb
-rails new my_app -d postgresql -m rails_template.rb
-```
-
-### With a custom directory
-
-```bash
-ruby create_app.rb
-# When prompted for app name, enter a path:
-#   App name or path: ~/projects/my_app
-#   App name or path: clients/acme_api
-```
-
-### With app name as argument
-
-```bash
-ruby create_app.rb my_app
-./create_app.sh my_app
-```
-
-## Interactive Setup Flow
-
-The wrapper scripts ask questions **before** running `rails new`, so they can pass the correct flags automatically (e.g. `--api`, `--skip-hotwire`, `-d postgresql`).
-
-### Step 1: App Name & Directory
-
-```
-App name or path (e.g. my_app, ~/projects/my_app): my_app
-```
-
-Accepts just a name (creates in current directory) or a full path. If the directory doesn't exist, it offers to create it.
-
-### Step 2: Setup Mode
-
-```
-Where will you develop?
-  1. Local only
-     Gems and commands run directly on your machine.
-  2. Docker only
-     Everything runs in containers. Zero host dependencies.
-  3. Both (local + Docker)
-     Most flexible — run commands either way.
-```
-
-| Mode | Docker files generated | Makefile | npm install runs | Local commands work |
-|------|:---:|:---:|:---:|:---:|
-| Local only | No | No | Yes | Yes |
-| Docker only | Yes | Yes | Yes | Via Docker |
-| Both | Yes | Yes | Yes | Yes |
-
-### Step 3: Docker Base Image (if Docker selected)
-
-```
-Which Docker base image for Ruby?
-  1. slim    — Debian without extras (~200MB). Recommended.
-  2. full    — Full Debian (~1GB). Everything pre-installed.
-  3. alpine  — Alpine Linux (~60MB). Smallest, but may break native gems.
-```
-
-### Step 4: Application Type
-
-```
-What type of application?
-  1. API Only
-  2. Monolith (Rails-native frontend)
-  3. SPA (React + Vite frontend)
-```
-
-| Type | What `rails new` gets | Frontend | CORS |
-|------|----------------------|----------|------|
-| **API Only** | `--api` | None | Enabled |
-| **Monolith** | (default) | Hotwire + Turbo + Stimulus + Tailwind | Disabled |
-| **SPA** | `--skip-hotwire --skip-javascript` | Vite + React + TypeScript + Tailwind v4 | Enabled |
-
-### Step 5: Database
-
-```
-Which database?
-  1. PostgreSQL  — Recommended. The Rails ecosystem standard.
-  2. MySQL       — Solid performance, widely used.
-  3. SQLite      — Zero config. Prototypes only.
-```
-
-Generates the correct `database.yml` that reads `DATABASE_HOST`, `DATABASE_USER`, `DATABASE_PASSWORD` from environment variables — works seamlessly in both Docker and local setups.
-
-### Step 6: Frontend Packages (SPA mode only)
-
-Each package is optional and clearly labelled with its ecosystem:
-
-```
-⚛️  (React) Include TanStack Query?          — server state + caching
-⚛️  (React) Include Zustand?                  — client state management
-⚛️  (React) Include React Hook Form + Zod?    — forms + validation
-⚛️  (React) Include Radix UI Themes?          — accessible components
-🧪 (React) Include MSW?                       — API mocking for tests
-🧪 (React) Include Vitest + Testing Library?  — frontend unit tests
-🔧 (React) Include Husky?                     — git hooks (lint on commit)
-🔧 (React) Include Prettier?                  — code formatting
-```
-
-### Step 7: Backend Gems
-
-```
-💎 (Ruby) Include Ransack?             — search/filter from URL params
-💎 (Ruby) Include Kaminari?            — pagination
-💎 (Ruby) Include Devise?              — authentication
-💎 (Ruby) Include jsonapi-serializer?  — JSON:API responses
-💎 (Ruby) Include Sidekiq?             — background jobs (replaces solid_queue)
-```
-
-### Step 8: Summary & Confirmation
-
-```
-──────────────────────────────────────────────────────────────────────
-  Summary
-──────────────────────────────────────────────────────────────────────
-  App name:     my_app
-  Directory:    /Users/me/projects
-  Setup mode:   Both (local + Docker)
-  Docker base:  slim
-  App type:     SPA (React + Vite frontend)
-  Database:     PostgreSQL
-
-  Command: rails new /Users/me/projects/my_app -d postgresql --skip-hotwire --skip-javascript -m rails_template.rb
-──────────────────────────────────────────────────────────────────────
-
-What would you like to do?
-‣ Proceed — create the app
-  Start over — re-pick options
-  Cancel
-```
-
-If you made a mistake, choose **Start over** to re-answer all questions without restarting the script.
-
-## Generated Project Structure
-
-### API Only + PostgreSQL
-
-```
-my_app/
-├── app/
-│   └── controllers/
-│       ├── application_controller.rb    # < ActionController::API
-│       └── health_controller.rb         # GET /health endpoint
-├── config/
-│   ├── database.yml                     # ENV-based (works in Docker + local)
-│   ├── initializers/
-│   │   ├── cors.rb                      # CORS for API/SPA
-│   │   ├── devise.rb                    # (if selected)
-│   │   ├── kaminari.rb                  # (if selected)
-│   │   ├── sidekiq.rb                   # (if selected)
-│   │   └── filter_parameter_logging.rb
-│   └── routes.rb                        # includes /health
-├── spec/
-│   ├── smoke/                           # Verify setup works
-│   │   ├── rails_smoke_spec.rb          # Rails env, DB, /health
-│   │   └── factory_bot_smoke_spec.rb    # FactoryBot + Faker
-│   └── support/
-│       ├── database_cleaner.rb
-│       ├── factory_bot.rb
-│       ├── shoulda_matchers.rb
-│       └── webmock.rb
-├── .github/workflows/ci.yml            # GitHub Actions
-├── .env.example                         # All ENV vars with defaults
-├── docker-compose.yml                   # db, web, test, (sidekiq, redis)
-├── Dockerfile                           # Production multi-stage
-├── Dockerfile.dev                       # Development
-├── Makefile                             # Docker shortcuts
-├── DEVELOPMENT.md                       # Full developer guide
-├── .gitattributes                       # Line endings, binary detection
-├── .rubocop.yml                         # RuboCop config
-├── .ruby-version                        # rbenv/rvm
-├── .tool-versions                       # asdf/mise
-└── .rspec                               # --format documentation
-```
-
-### SPA mode adds:
-
-```
-├── app/javascript/
-│   ├── index.html                       # Vite entry point
-│   └── src/
-│       ├── App.tsx                      # React router setup
-│       ├── main.tsx                     # React entry (providers)
-│       ├── styles/index.css             # Tailwind v4
-│       ├── stores/toastStore.ts         # (Zustand, if selected)
-│       ├── mocks/                       # (MSW, if selected)
-│       ├── lib/schemas/                 # (Zod schemas, if selected)
-│       └── tests/smoke/                 # Frontend smoke tests
-│           ├── app.smoke.test.tsx
-│           ├── env.smoke.test.ts
-│           ├── msw.smoke.test.ts        # (if MSW selected)
-│           └── zustand.smoke.test.ts    # (if Zustand selected)
-├── vite.config.ts                       # Vite + Vitest config
-├── tsconfig.json / tsconfig.app.json
-├── tailwind.config.js
-├── eslint.config.js
-├── package.json
-├── .prettierrc                          # (if Prettier selected)
-├── .husky/pre-commit                    # (if Husky selected)
-├── .node-version                        # fnm/volta/mise
-└── .nvmrc                               # nvm
-```
-
-## After Setup
-
-### Verify with Docker
-
-```bash
-cd my_app
-cp .env.example .env
-docker compose build
-docker compose up -d
-
-# Run smoke tests
-docker compose run --rm web bash -c "RAILS_ENV=test bundle exec rails db:create db:migrate && bundle exec rspec spec/smoke/ --format documentation"
-
-# Frontend tests (SPA only)
-docker compose run --rm vite npm test -- --run src/tests/smoke/
-```
-
-### Verify locally
-
-```bash
-cd my_app
-cp .env.example .env
-# Edit .env if your local DB credentials differ
-
-bundle install
-npm install  # SPA/Monolith only
-
-RAILS_ENV=test rails db:create db:migrate
-bundle exec rspec spec/smoke/ --format documentation
-
-npm test -- --run src/tests/smoke/  # SPA only
-```
-
-### Expected output (all green)
-
-```
-RSpec smoke test
-  Rails environment
-    is running in test mode
-    has a valid Rails application
-    can reach the database
-  GET /health
-    returns 200 OK
-    returns JSON with status ok
-
-FactoryBot smoke test
-  loads FactoryBot syntax methods
-  Faker generates non-empty strings
-
-7 examples, 0 failures
-```
-
-```
- ✓ src/tests/smoke/env.smoke.test.ts (3 tests)
- ✓ src/tests/smoke/zustand.smoke.test.ts (3 tests)
- ✓ src/tests/smoke/app.smoke.test.tsx (3 tests)
- ✓ src/tests/smoke/msw.smoke.test.ts (2 tests)
-
- Test Files  4 passed (4)
-      Tests  11 passed (11)
-```
-
-## Makefile Commands
-
-When Docker is selected, a `Makefile` is generated with these shortcuts:
-
-```
-make help          Show all commands
-make up            docker compose up
-make up-d          docker compose up -d
-make down          docker compose down
-make down-v        Stop + remove volumes (full reset)
-make build         Rebuild Docker images
-make logs          Tail logs
-make shell         Open bash in web container
-make console       Rails console
-make db-console    Database console (psql/mysql)
-make setup         Create + migrate + seed DB
-make migrate       Run pending migrations
-make rollback      Rollback last migration
-make seed          Run db/seeds.rb
-make test          Run full RSpec suite
-make test-smoke    Run smoke tests only
-make lint          Run RuboCop
-make lint-fix      Auto-fix RuboCop offenses
-make audit         Run Brakeman + Bundler Audit
-make routes        Print Rails routes
-```
-
-## Version Manager Support
-
-The template detects your current Ruby and Node.js versions and generates:
-
-| File | Read by | Contains |
-|------|---------|----------|
-| `.ruby-version` | rbenv, rvm, asdf, mise | `3.4.5` |
-| `.node-version` | fnm, volta, mise | `22` (major) |
-| `.nvmrc` | nvm | `22` (major) |
-| `.tool-versions` | asdf, mise | `ruby 3.4.5` + `nodejs 22.12.0` (exact) |
-
-When you `cd` into the project, your version manager auto-switches to the correct runtime.
-
-## Environment Variables
-
-Generated `.env.example` includes all variables with working defaults:
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `RAILS_ENV` | Rails environment | `development` |
-| `SECRET_KEY_BASE` | Auto-generated secret for sessions/cookies | (128-char hex) |
-| `DATABASE_HOST` | DB hostname | `localhost` (Docker: `db`) |
-| `DATABASE_USER` | DB username | `postgres` / `root` |
-| `DATABASE_PASSWORD` | DB password | `postgres` / `rootpassword` |
-| `REDIS_URL` | Sidekiq Redis (if selected) | `redis://localhost:6379/0` |
-| `ALLOWED_ORIGINS` | CORS origins (production) | `https://yourdomain.com` |
-| `RAILS_MASTER_KEY` | Encrypted credentials key | (from `config/master.key`) |
-
-`dotenv-rails` automatically loads `.env` in development and test environments.
-
-## CI/CD
-
-GitHub Actions workflow (`.github/workflows/ci.yml`) runs on push/PR to `main` and `develop`:
-
-| Job | Steps |
-|-----|-------|
-| `ruby-tests` | bundler-audit → brakeman → rubocop → rspec |
-| `frontend-tests` (SPA) | npm install → eslint → prettier check → vitest |
-
-Database services (PostgreSQL/MySQL) are automatically configured in CI.
-
-## Files Overview
+| Variable | Values |
+|---|---|
+| `TEMPLATE_APP_TYPE` | `API Only` · `Monolith (Rails-native frontend)` · `SPA (React + Vite frontend)` |
+| `TEMPLATE_DB` | `PostgreSQL` · `MySQL` · `SQLite` |
+| `TEMPLATE_DOCKER_BASE` | `slim` · `full` · `alpine` |
+| `TEMPLATE_RANSACK`, `TEMPLATE_KAMINARI`, `TEMPLATE_DEVISE`, `TEMPLATE_JSONAPI_SERIALIZER`, `TEMPLATE_SIDEKIQ` | `yes` · `no` |
+| `TEMPLATE_REACT_QUERY`, `TEMPLATE_ZUSTAND`, `TEMPLATE_HOOK_FORM`, `TEMPLATE_RADIX`, `TEMPLATE_MSW`, `TEMPLATE_VITEST`, `TEMPLATE_HUSKY`, `TEMPLATE_PRETTIER` (SPA) | `yes` · `no` |
+| `TEMPLATE_VITE_PORT` (SPA) | Vite port, default `3036` |
+| `TEMPLATE_CONFIRM` | `yes` to proceed without asking, `no` to stop after the summary |
+| `TEMPLATE_DEFAULTS` | `yes`: use the default for every question that is not set (first choice / "yes") |
+
+---
+
+## Versions
+
+Checked on 2026-11-03 (the bootstrap image uses `ruby:4.0` and `node:lts`, so patch versions follow upstream):
+
+| Component | Version |
+|---|---|
+| Ruby / Rails | 4.0 / 8.1.4 |
+| Node.js | 26 (LTS) |
+| PostgreSQL / MySQL / Redis | 18 / 9.7 LTS / 8 |
+| Vite / React / React Router | 8.3 / 19.3 / 8.5 |
+| Tailwind CSS | 4.3 |
+| TypeScript | 6.0 (7.0 is out, but typescript-eslint supports < 6.1 so far) |
+| ESLint / Vitest | 10 / 5.1 |
+
+---
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| "Docker is not running" | Start OrbStack / Docker Desktop and run `./new-app` again. |
+| The first `./new-app` takes long | It builds the bootstrap image once (a few minutes). |
+| "... already exists" | Choose another name or delete the old directory. |
+| "No terminal to ask ..." | You ran it without a terminal: set the `TEMPLATE_*` variable it names, or `TEMPLATE_DEFAULTS=yes`. |
+| "Setup is incomplete, missing: ..." | An install step failed: the reason is in the output above. |
+| A port is already in use | Nothing to do: `make` picks the next free port; `make urls` shows it. |
+| Database errors after deleting `.env` | `make down-v`, then `make up-d` (the database is recreated). |
+
+---
+
+## Known limitations
+
+- `full` and `alpine` development images are not tested; use `slim`.
+- The Kamal deploy commands in `DEVELOPMENT.md` (`bundle exec kamal ...`) still expect Ruby on your computer.
+- Ruby 4.0 prints "method redefined" warnings from devise/warden and an obsolete-URI warning from capybara (upstream).
+- `npm audit` in an SPA reports moderate issues in the ESLint toolchain (development only; production dependencies: 0).
+
+---
+
+## Files in this repository
 
 | File | Purpose |
-|------|---------|
-| `rails_template.rb` | The Rails application template — can be used standalone with `rails new -m` |
-| `create_app.rb` | Ruby wrapper — asks questions with arrow-key navigation (TTY::Prompt), builds the correct `rails new` command |
-| `create_app.sh` | Bash wrapper — same functionality with numbered menus, no Ruby dependency for the wrapper itself |
-
-Both wrappers pass answers to the template via environment variables (`TEMPLATE_SETUP_MODE`, `TEMPLATE_APP_TYPE`, etc.) so the template skips those prompts. Remaining questions (optional gems, frontend packages) are still asked interactively inside the template.
-
-## Prerequisites
-
-- **Ruby** (any recent version — detected automatically)
-- **Rails** (`gem install rails`)
-- **Node.js** (for SPA/Monolith — detected automatically)
-- **Docker** (if Docker setup mode selected)
+|---|---|
+| `new-app` | Entry point (bash, on your computer): checks, builds the bootstrap image, runs the generator in Docker |
+| `bootstrap/Dockerfile` | The bootstrap image: Ruby, Node.js, Rails, tty-prompt |
+| `bootstrap/new_app.rb` | Runs in the container: the first questions and `rails new` |
+| `rails_template.rb` | The Rails application template: the rest of the questions and the whole setup |
 
 ## License
 
