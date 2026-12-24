@@ -17,6 +17,7 @@ versions of Ruby, Rails, Node and the frontend tools.
 - [The questions explained](#the-questions-explained)
 - [What you get](#what-you-get)
 - [Working with the generated app](#working-with-the-generated-app)
+  - [CI and Dependabot on GitHub](#ci-and-dependabot-on-github)
 - [Running without questions (scripts, tests)](#running-without-questions-scripts-tests)
 - [Versions](#versions)
 - [Troubleshooting](#troubleshooting)
@@ -132,6 +133,9 @@ React, Vite, TypeScript, Tailwind and ESLint are always included. Optional:
 | **Husky** | Git hook: lint + format the staged JS/TS files before every commit (lint-staged). |
 | **Prettier** | Formats JS/TS/CSS/JSON in `app/javascript` (`npm run format`, checked in CI). |
 
+Then **"Vite dev server port"**: a number between 1024 and 65535; press Enter to keep **3036**. (If the port is taken
+later, `make` moves it to the next free one anyway.)
+
 ### 6. Backend gems (all app types)
 
 | Gem | What it does |
@@ -154,10 +158,11 @@ Every generated app has:
 |---|---|
 | **Docker** | `Dockerfile.dev` and `docker-compose.yml` (db, web, test; tailwind for a monolith; vite for an SPA; sidekiq + redis if chosen), healthchecks; production `Dockerfile` (multi-stage, jemalloc, Thruster) |
 | **Local setup** | `make up-d` creates `.env` with random passwords; ports bound to 127.0.0.1 and taken from `.env`; a busy port moves to the next free one (`bin/docker-env`) |
-| **Testing** | RSpec, FactoryBot, Faker, Shoulda Matchers, DatabaseCleaner, WebMock; smoke tests (`spec/smoke/`); for an SPA, Vitest smoke tests |
+| **Testing** | RSpec, FactoryBot, Faker, Shoulda Matchers, DatabaseCleaner, WebMock; smoke tests (`spec/smoke/`: Rails, database, `/health`, FactoryBot). **Monolith:** a frontend smoke test (importmap with Turbo + Stimulus, built Tailwind CSS, every linked asset served). **SPA:** Vitest smoke tests (when chosen) and the production build (`make frontend-build`) |
 | **Code quality** | RuboCop with the Rails default style (omakase) + RSpec/FactoryBot cops; a fresh app has 0 offenses |
-| **Security** | Brakeman, Bundler Audit (`make audit`), strong_migrations |
-| **CI** | GitHub Actions: audit, RuboCop, RSpec; for an SPA also ESLint, Prettier and Vitest (when chosen). No Dependabot config yet |
+| **Security** | Brakeman, Bundler Audit (`make audit`, clean on a fresh app), strong_migrations; SPA: `npm audit --omit=dev` in CI |
+| **CI** | GitHub Actions (`.github/workflows/ci.yml`, checked for valid YAML when the app is created), on every push and pull request to `main`/`develop`, **daily at 05:00 UTC** and on demand ("Run workflow"): Bundler Audit + Brakeman, RuboCop, RSpec; for an SPA also `npm audit`, ESLint, `npm run build`, Prettier and Vitest (when chosen) |
+| **Dependabot** | `.github/dependabot.yml`: weekly update pull requests for gems, npm packages (SPA), GitHub Actions and Docker images; minor and patch updates grouped into one PR per ecosystem. CI checks every PR. See [CI and Dependabot on GitHub](#ci-and-dependabot-on-github) |
 | **Health** | `GET /health` (JSON) and Rails' `GET /up` |
 | **Docs** | `DEVELOPMENT.md`: how to run, test and work with the app in Docker |
 | **Deploy** | Kamal config (`config/deploy.yml`, needs your server details) |
@@ -179,7 +184,7 @@ All commands run in Docker through `make` (run `make help` in the app for the fu
 | `make audit` | Brakeman + Bundler Audit |
 | `make console` / `make db-console` / `make shell` | Rails console / database console / bash in the web container |
 | `make migrate` / `make rollback` / `make routes` / `make logs` | The usual Rails tasks and logs |
-| `make frontend-test` / `make frontend-lint` (SPA) | Vitest once / ESLint |
+| `make frontend-test` / `make frontend-lint` / `make frontend-build` (SPA) | Vitest once / ESLint / TypeScript check + Vite production build |
 | `make down-v` | Stop and **delete the volumes** (database included) |
 
 **Ports and `.env`:** `.env` is created on the first `make` command from `.env.example`, with random passwords.
@@ -189,6 +194,16 @@ by another project), the next free one is chosen and saved in `.env`, so several
 
 > The database keeps the password it was created with. If you delete `.env`, also run `make down-v` (deletes the
 > database) before `make up-d`.
+
+### CI and Dependabot on GitHub
+
+Push the app to a GitHub repository and both work without further setup:
+
+- **CI** runs on every push and pull request to `main`/`develop`, every day at 05:00 UTC (so a new security advisory
+  is noticed even when nobody pushes) and from the **Actions → CI → Run workflow** button.
+- **Dependabot version updates** open pull requests once a week (`.github/dependabot.yml`). Merge them when CI is green.
+- **Dependabot security updates** (a pull request as soon as one of your dependencies has an advisory) are switched on
+  in the repository: **Settings → Code security → Dependabot security updates**. No file is needed for them.
 
 ---
 
@@ -208,7 +223,7 @@ TEMPLATE_APP_TYPE="API Only" TEMPLATE_DB=PostgreSQL TEMPLATE_DEFAULTS=yes ./new-
 | `TEMPLATE_DOCKER_BASE` | `slim` · `full` · `alpine` |
 | `TEMPLATE_RANSACK`, `TEMPLATE_KAMINARI`, `TEMPLATE_DEVISE`, `TEMPLATE_JSONAPI_SERIALIZER`, `TEMPLATE_SIDEKIQ` | `yes` · `no` |
 | `TEMPLATE_REACT_QUERY`, `TEMPLATE_ZUSTAND`, `TEMPLATE_HOOK_FORM`, `TEMPLATE_RADIX`, `TEMPLATE_MSW`, `TEMPLATE_VITEST`, `TEMPLATE_HUSKY`, `TEMPLATE_PRETTIER` (SPA) | `yes` · `no` |
-| `TEMPLATE_VITE_PORT` (SPA) | Vite port, default `3036` |
+| `TEMPLATE_VITE_PORT` (SPA) | Vite port: a number between 1024 and 65535, default `3036` |
 | `TEMPLATE_CONFIRM` | `yes` to proceed without asking, `no` to stop after the summary |
 | `TEMPLATE_DEFAULTS` | `yes`: use the default for every question that is not set (first choice / "yes") |
 
@@ -216,11 +231,13 @@ TEMPLATE_APP_TYPE="API Only" TEMPLATE_DB=PostgreSQL TEMPLATE_DEFAULTS=yes ./new-
 
 ## Versions
 
-Checked on 2026-11-03 (the bootstrap image uses `ruby:4.0` and `node:lts`, so patch versions follow upstream):
+Checked on 2026-11-03, updated 2026-12-24 (the bootstrap image uses `ruby:4.0` and `node:lts`, so patch versions
+follow upstream):
 
 | Component | Version |
 |---|---|
-| Ruby / Rails | 4.0 / 8.1.4 |
+| Ruby / Rails | 4.0 (4.0.10 on 2026-12-24) / 8.1.4 (generated apps get 8.1.4.1 through `~> 8.1.4`) |
+| image_processing (Active Storage) | 2.x with ruby-vips (the 1.x that Rails generates has critical advisories) |
 | Node.js | 26 (LTS) |
 | PostgreSQL / MySQL / Redis | 18 / 9.7 LTS / 8 |
 | Vite / React / React Router | 8.3 / 19.3 / 8.5 |
@@ -248,8 +265,13 @@ Checked on 2026-11-03 (the bootstrap image uses `ruby:4.0` and `node:lts`, so pa
 
 - `full` and `alpine` development images are not tested; use `slim`.
 - The Kamal deploy commands in `DEVELOPMENT.md` (`bundle exec kamal ...`) still expect Ruby on your computer.
-- Ruby 4.0 prints "method redefined" warnings from devise/warden and an obsolete-URI warning from capybara (upstream).
-- `npm audit` in an SPA reports moderate issues in the ESLint toolchain (development only; production dependencies: 0).
+- Ruby 4.0 prints warnings from gems in the test output: "method redefined" (devise/warden, turbo-rails),
+  "CGI library is removed" and an obsolete-URI warning (capybara), and one from Action View in the Monolith frontend
+  smoke test. They come from upstream and do not affect the results.
+- `npm audit` in an SPA reports moderate issues in the ESLint toolchain (development only; production dependencies:
+  0, which is what CI checks).
+- The SPA production build warns about a chunk larger than 500 kB when TanStack Query devtools are included.
+- The CI workflow was checked as YAML and its steps were run locally, but not with actionlint or on GitHub yet.
 
 ---
 
