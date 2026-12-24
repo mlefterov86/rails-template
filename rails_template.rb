@@ -1655,6 +1655,11 @@ TEXT
 
 if IS_SPA
   run "npm install", abort_on_failure: true
+  # Normalize package-lock.json so later installs (the vite container, another npm version) don't rewrite it:
+  # the first install can leave "extraneous" entries (npm 11.20), prune removes them, and the second install
+  # rewrites the flags prune leaves behind. Without this, git showed package-lock.json as modified after make up-d.
+  run "npm prune", abort_on_failure: true
+  run "npm install", abort_on_failure: true
 end
 
 # ──────────────────────────────────────────────────────────────────────────────
