@@ -495,14 +495,22 @@ create_file "spec/requests/.keep"
 # Step 5: Initializers
 # ──────────────────────────────────────────────────────────────────────────────
 
+# The port goes into .env, docker-compose.yml and vite.config.ts: it must be a number (an answer like "y" after the
+# yes/no questions broke `make up-d`). Busy ports are moved later by bin/docker-env, so the default is fine.
+valid_port = ->(value) { value.to_s.strip.match?(/\A\d+\z/) && value.to_i.between?(1024, 65_535) }
 vite_port = if IS_SPA
   port = ENV["TEMPLATE_VITE_PORT"].to_s.strip
-  if port.empty?
-    port = if interactive? && !use_defaults?
-             PROMPT.ask("Vite dev server port?", default: "3036").to_s.strip
-           else
-             "3036"
-           end
+  if !port.empty?
+    unless valid_port.call(port)
+      say "\n  ✗ TEMPLATE_VITE_PORT must be a port number between 1024 and 65535 (got #{port.inspect}).", :red
+      exit 1
+    end
+  elsif interactive? && !use_defaults?
+    port = PROMPT.ask("\nVite dev server port (a number; press Enter for 3036):", default: "3036") do |q|
+      q.validate(valid_port, "Enter a port number between 1024 and 65535 (or press Enter for 3036)")
+    end.to_s.strip
+  else
+    port = "3036"
   end
   port
 else
