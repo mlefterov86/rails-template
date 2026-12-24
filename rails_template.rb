@@ -1204,6 +1204,8 @@ if IS_SPA
 
   require "json"
   package_json = {
+    # Without a name, npm in the container (/app) rewrites package-lock.json's "name" to "app"
+    "name" => app_name,
     "private" => true,
     "type" => "module",
     "scripts" => pkg_scripts,
@@ -1232,6 +1234,8 @@ if IS_SPA
         coverage: {
           provider: 'v8',
           reporter: ['text', 'lcov', 'html'],
+          // Project root (git-ignored), not app/javascript (the Vitest root)
+          reportsDirectory: '../../coverage',
           include: ['src/**/*.{ts,tsx}'],
           exclude: ['src/tests/**', 'src/mocks/**', 'src/setupTests.ts'],
         },
@@ -1625,6 +1629,7 @@ append_to_file ".gitignore", <<~TEXT
   node_modules/
   .vite/
   public/vite/
+  /coverage/
 
   # Editors
   .idea/
