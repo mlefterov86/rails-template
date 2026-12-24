@@ -1755,140 +1755,76 @@ TEXT
 
 run "mkdir -p .github/workflows"
 
-ci_db_service = if DB_CHOICE == "PostgreSQL"
-  <<~YAML
-    postgres:
-          image: postgres:18
-          env:
-            POSTGRES_USER: postgres
-            POSTGRES_PASSWORD: postgres
-            POSTGRES_DB: #{app_name}_test
-          ports:
-            - 5432:5432
-          options: >-
-            --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-            --health-interval 10s
-            --health-timeout 5s
-            --health-retries 5
-  YAML
-elsif DB_CHOICE == "MySQL"
-  <<~YAML
-    mysql:
-          image: mysql:9.7
-          env:
-            MYSQL_ROOT_PASSWORD: rootpassword
-            MYSQL_DATABASE: #{app_name}_test
-          ports:
-            - 3306:3306
-          options: >-
-            --health-cmd "mysqladmin ping -h 127.0.0.1 -prootpassword"
-            --health-interval 10s
-            --health-timeout 5s
-            --health-retries 5
-  YAML
+# The workflow is built as a Ruby Hash and dumped with to_yaml, so the indentation is always valid.
+# (Joining heredoc chunks produced invalid YAML before: GitHub would never have run the workflow.)
+require "yaml"
+
+health_options = ->(cmd) { %(--health-cmd "#{cmd}" --health-interval 10s --health-timeout 5s --health-retries 5) }
+
+ruby_job = { "runs-on" => "ubuntu-latest" }
+case DB_CHOICE
+when "PostgreSQL"
+  ruby_job["services"] = {
+    "postgres" => {
+      "image" => DB_IMAGE,
+      "env" => { "POSTGRES_USER" => "postgres", "POSTGRES_PASSWORD" => "postgres", "POSTGRES_DB" => "#{app_name}_test" },
+      "ports" => ["5432:5432"],
+      "options" => health_options.call("pg_isready -h 127.0.0.1 -U postgres"),
+    },
+  }
+  ci_database_url = "postgres://postgres:postgres@localhost:5432/#{app_name}_test"
+when "MySQL"
+  ruby_job["services"] = {
+    "mysql" => {
+      "image" => DB_IMAGE,
+      "env" => { "MYSQL_ROOT_PASSWORD" => "rootpassword", "MYSQL_DATABASE" => "#{app_name}_test" },
+      "ports" => ["3306:3306"],
+      "options" => health_options.call("mysqladmin ping -h 127.0.0.1 -prootpassword"),
+    },
+  }
+  ci_database_url = "mysql2://root:rootpassword@localhost:3306/#{app_name}_test"
 else
-  ""
+  ci_database_url = "sqlite3:db/#{app_name}_test.sqlite3"
 end
 
-ci_db_env = if DB_CHOICE == "PostgreSQL"
-  "DATABASE_URL: postgres://postgres:postgres@localhost:5432/#{app_name}_test"
-elsif DB_CHOICE == "MySQL"
-  "DATABASE_URL: mysql2://root:rootpassword@localhost:3306/#{app_name}_test"
-else
-  "DATABASE_URL: sqlite3:db/#{app_name}_test.sqlite3"
-end
+ruby_job["steps"] = [
+  { "uses" => "actions/checkout@v4" },
+  { "name" => "Set up Ruby", "uses" => "ruby/setup-ruby@v1",
+    "with" => { "ruby-version" => CURRENT_RUBY_VERSION, "bundler-cache" => true } },
+  { "name" => "Run security audit",
+    "run" => "bundle exec bundler-audit check --update\nbundle exec brakeman --no-pager\n" },
+  { "name" => "Run RuboCop", "run" => "bundle exec rubocop" },
+  # db:prepare: a fresh app has no db/schema.rb until its first migration (db:schema:load would fail)
+  { "name" => "Run RSpec", "env" => { "RAILS_ENV" => "test", "DATABASE_URL" => ci_database_url },
+    "run" => "bin/rails db:prepare\nbundle exec rspec\n" },
+]
 
-# Build CI YAML as a string to avoid nested heredoc indentation issues
-ci_yaml = <<~YAML
-  name: CI
-
-  on:
-    push:
-      branches: [main, develop]
-    pull_request:
-      branches: [main, develop]
-
-  jobs:
-    ruby-tests:
-      runs-on: ubuntu-latest
-YAML
-
-unless DB_CHOICE == "SQLite"
-  ci_yaml += "\n      services:\n"
-  ci_yaml += ci_db_service.lines.map { |l| "      #{l}" }.join
-  ci_yaml += "\n"
-end
-
-ci_yaml += <<~YAML
-
-      steps:
-        - uses: actions/checkout@v4
-
-        - name: Set up Ruby
-          uses: ruby/setup-ruby@v1
-          with:
-            ruby-version: "#{CURRENT_RUBY_VERSION}"
-            bundler-cache: true
-
-        - name: Run security audit
-          run: |
-            bundle exec bundler-audit check --update
-            bundle exec brakeman --no-pager
-
-        - name: Run RuboCop
-          run: bundle exec rubocop
-
-        - name: Run RSpec
-          env:
-            RAILS_ENV: test
-            #{ci_db_env}
-          run: |
-            bundle exec rails db:schema:load
-            bundle exec rspec
-YAML
+ci_jobs = { "ruby-tests" => ruby_job }
 
 if IS_SPA
-  ci_yaml += <<~YAML
-
-    frontend-tests:
-      runs-on: ubuntu-latest
-      steps:
-        - uses: actions/checkout@v4
-
-        - name: Set up Node.js
-          uses: actions/setup-node@v4
-          with:
-            node-version: '#{node_major}'
-            cache: 'npm'
-
-        - name: Install dependencies
-          run: npm install
-
-        - name: Run ESLint
-          run: npm run lint
-
-        - name: Build (TypeScript check + Vite production build)
-          run: npm run build
-  YAML
-
-  if USE_PRETTIER
-    ci_yaml += <<~YAML
-
-        - name: Check formatting
-          run: npm run format:check
-    YAML
-  end
-
-  if USE_VITEST
-    ci_yaml += <<~YAML
-
-        - name: Run Vitest
-          run: npm run test:coverage
-    YAML
-  end
+  frontend_steps = [
+    { "uses" => "actions/checkout@v4" },
+    { "name" => "Set up Node.js", "uses" => "actions/setup-node@v4",
+      "with" => { "node-version" => node_major.to_s, "cache" => "npm" } },
+    { "name" => "Install dependencies", "run" => "npm install" },
+    { "name" => "Run ESLint", "run" => "npm run lint" },
+    { "name" => "Build (TypeScript check + Vite production build)", "run" => "npm run build" },
+  ]
+  frontend_steps << { "name" => "Check formatting", "run" => "npm run format:check" } if USE_PRETTIER
+  frontend_steps << { "name" => "Run Vitest", "run" => "npm run test:coverage" } if USE_VITEST
+  ci_jobs["frontend-tests"] = { "runs-on" => "ubuntu-latest", "steps" => frontend_steps }
 end
 
-template_file ".github/workflows/ci.yml", ci_yaml
+ci_workflow = {
+  "name" => "CI",
+  "on" => {
+    "push" => { "branches" => %w[main develop] },
+    "pull_request" => { "branches" => %w[main develop] },
+  },
+  "jobs" => ci_jobs,
+}
+
+template_file ".github/workflows/ci.yml", "# Generated by rails_template.rb\n" + ci_workflow.to_yaml
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Step 13: Bundle & finalize — runs after bundle install completes.
@@ -2782,6 +2718,19 @@ after_bundle do
   unless missing.empty?
     say "\n  ✗ Setup is incomplete, missing: #{missing.join(", ")}", :red
     say "    Look for errors in the output above.", :red
+    exit 1
+  end
+
+  # The CI workflow must be valid YAML with jobs, or GitHub silently never runs it
+  ci_ok = begin
+    workflow = YAML.load_file(".github/workflows/ci.yml")
+    workflow.is_a?(Hash) && workflow["jobs"].is_a?(Hash) && !workflow["jobs"].empty?
+  rescue Psych::Exception => e
+    say "\n  ✗ .github/workflows/ci.yml is not valid YAML: #{e.message}", :red
+    false
+  end
+  unless ci_ok
+    say "\n  ✗ .github/workflows/ci.yml is not a valid workflow (no jobs).", :red
     exit 1
   end
 
