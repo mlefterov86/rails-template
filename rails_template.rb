@@ -1042,7 +1042,7 @@ if DOCKER_SETUP
     # Every target that uses Docker first runs bin/docker-env: it creates .env (random passwords)
     # if missing and moves a host port that is already in use to the next free one.
     .DEFAULT_GOAL := help
-    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes#{IS_SPA ? " frontend-install frontend-lint frontend-test" : ""}
+    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes#{IS_SPA ? " frontend-install frontend-lint frontend-test frontend-build" : ""}
 
     help: ## Show this help
     \t@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\\033[36m%-20s\\033[0m %s\\n", $$1, $$2}'
@@ -1111,7 +1111,7 @@ if DOCKER_SETUP
 
     routes: env ## Print Rails routes
     \tdocker compose run --rm web bin/rails routes
-    #{IS_SPA ? "\nfrontend-install: env ## Install npm packages\n\tdocker compose run --rm vite npm install\n\nfrontend-lint: env ## Run ESLint\n\tdocker compose run --rm vite npm run lint\n\nfrontend-test: env ## Run Vitest once\n\tdocker compose run --rm vite npm test -- --run\n" : ""}
+    #{IS_SPA ? "\nfrontend-install: env ## Install npm packages\n\tdocker compose run --rm vite npm install\n\nfrontend-lint: env ## Run ESLint\n\tdocker compose run --rm vite npm run lint\n\nfrontend-test: env ## Run Vitest once\n\tdocker compose run --rm vite npm test -- --run\n\nfrontend-build: env ## TypeScript check + Vite production build\n\tdocker compose run --rm vite npm run build\n" : ""}
   MAKEFILE
 end
 
@@ -1858,6 +1858,9 @@ if IS_SPA
 
         - name: Run ESLint
           run: npm run lint
+
+        - name: Build (TypeScript check + Vite production build)
+          run: npm run build
   YAML
 
   if USE_PRETTIER
@@ -1971,6 +1974,55 @@ after_bundle do
       end
     end
   RUBY
+
+  if IS_MONO
+    # Monolith frontend: importmap (Turbo + Stimulus), Tailwind CSS, and every asset the layout links to.
+    template_file "spec/smoke/frontend_smoke_spec.rb", <<~'RUBY'
+      # frozen_string_literal: true
+
+      require "rails_helper"
+
+      # Smoke test — proves the Rails-native frontend is wired: the layout has the importmap with
+      # Turbo and Stimulus, links the built Tailwind CSS, and every asset it points to is served.
+      # Run with: bundle exec rspec spec/smoke/ --format documentation
+
+      RSpec.describe "Frontend smoke test", type: :request do
+        let(:html) { ApplicationController.render(html: "", layout: "application") }
+        # Asset URLs in tags (src/href) and in the importmap JSON
+        let(:asset_paths) { html.scan(%r{"(/assets/[^"]+)"}).flatten.uniq }
+
+        it "pins Turbo and Stimulus in the importmap" do
+          expect(html).to include("@hotwired/turbo-rails").and include("@hotwired/stimulus")
+        end
+
+        it "links the built Tailwind CSS" do
+          expect(asset_paths).to include(a_string_matching(%r{\A/assets/tailwind-\h+\.css\z}))
+        end
+
+        it "serves every asset the layout links to" do
+          statuses = asset_paths.to_h do |path|
+            get path
+            [ path, response.status ]
+          end
+          expect(statuses).to all(satisfy { |_path, status| status == 200 })
+        end
+      end
+    RUBY
+
+    # app/assets/builds/tailwind.css is git-ignored: build it once if missing (fresh clone, CI, test container)
+    template_file "spec/support/tailwind.rb", <<~'RUBY'
+      # frozen_string_literal: true
+
+      # Builds Tailwind once if app/assets/builds/tailwind.css is missing (fresh clone, CI), so the
+      # layout links it in specs.
+      RSpec.configure do |config|
+        config.before(:suite) do
+          css = Rails.root.join("app/assets/builds/tailwind.css")
+          system("bin/rails", "tailwindcss:build", exception: true) unless css.exist?
+        end
+      end
+    RUBY
+  end
 
   # Health endpoint — used by smoke tests, Docker healthchecks, and load balancers
   template_file "app/controllers/health_controller.rb", <<~RUBY
@@ -2586,6 +2638,7 @@ after_bundle do
     |------|---------------|
     | `spec/smoke/rails_smoke_spec.rb` | Rails boots, DB connected, `/health` returns 200 |
     | `spec/smoke/factory_bot_smoke_spec.rb` | FactoryBot + Faker wired correctly |
+    #{IS_MONO ? "| `spec/smoke/frontend_smoke_spec.rb` | Layout has the importmap (Turbo, Stimulus) and Tailwind CSS; all linked assets are served |" : ""}
     #{IS_SPA && USE_VITEST ? "| `src/tests/smoke/app.smoke.test.tsx` | React renders, routing works |\n    | `src/tests/smoke/env.smoke.test.ts` | TypeScript + Vitest environment OK |" : ""}
     #{IS_SPA && USE_VITEST && USE_MSW ? "| `src/tests/smoke/msw.smoke.test.ts` | MSW intercepts HTTP requests |" : ""}
     #{IS_SPA && USE_VITEST && USE_ZUSTAND ? "| `src/tests/smoke/zustand.smoke.test.ts` | Zustand store mutates state |" : ""}
@@ -2715,7 +2768,7 @@ after_bundle do
     .github/workflows/ci.yml
   ]
   required_files += %w[Dockerfile Dockerfile.dev docker-compose.yml Makefile] if DOCKER_SETUP
-  required_files += %w[config/importmap.rb app/javascript/application.js app/assets/tailwind/application.css] if IS_MONO
+  required_files += %w[config/importmap.rb app/javascript/application.js app/assets/tailwind/application.css spec/smoke/frontend_smoke_spec.rb] if IS_MONO
   required_files += %w[package.json package-lock.json vite.config.ts eslint.config.js app/javascript/src/main.tsx] if IS_SPA
   missing = required_files.reject { |f| File.exist?(f) }
   unless missing.empty?
