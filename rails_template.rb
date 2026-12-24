@@ -130,12 +130,13 @@ say "=" * 70
 # Development happens in Docker only (D-005). DOCKER_SETUP stays as a flag for the Docker sections below.
 DOCKER_SETUP = true
 
+# Base image of the development container (Dockerfile.dev) only; the production Dockerfile is always -slim.
 DOCKER_BASE = ask_choice_with_desc(
-  "Which Docker base image for Ruby?",
+  "Which base image for the development container (Dockerfile.dev)? The production Dockerfile always uses slim.",
   [
-    ["slim",   "Debian without extras (~200MB). Recommended — small image, no issues with native gems. You explicitly install only what you need."],
-    ["full",   "Full Debian (~1GB). Everything pre-installed. Convenient for debugging, but heavy for production builds."],
-    ["alpine", "Alpine Linux (~60MB). Smallest option, but musl libc can break native gems (pg, nokogiri, image_processing). Avoid for Rails production."],
+    ["slim",   "Debian with only what the app needs (~200MB). Recommended; the only one tested."],
+    ["full",   "Full Debian with many tools preinstalled (~1GB). Handy for poking around in the container; slower to build."],
+    ["alpine", "Alpine Linux (~60MB). Smallest, but native gems (pg, nokogiri) may fail to build. Not tested."],
   ],
   key: "DOCKER_BASE"
 )
@@ -253,7 +254,7 @@ say "  \e[1mConfiguration Summary\e[0m"
 say "─" * 70
 say "  App type:     #{APP_TYPE}"
 say "  Database:     #{DB_CHOICE}"
-say "  Docker base:  #{DOCKER_BASE}"
+say "  Dev image:    #{DOCKER_BASE} (production Dockerfile: slim)"
 if IS_SPA
   fe = []
   fe << "TanStack Query" if USE_REACT_QUERY

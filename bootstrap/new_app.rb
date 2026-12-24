@@ -35,10 +35,11 @@ DATABASES = [
   ["SQLite",     "Zero config, single file. Prototypes and development only."],
 ].freeze
 
+# Only the development image (Dockerfile.dev) uses this choice; the production Dockerfile is always -slim.
 DOCKER_BASES = [
-  ["slim",   "Debian without extras (~200MB). Recommended — small image, no issues with native gems."],
-  ["full",   "Full Debian (~1GB). Everything pre-installed. Convenient for debugging, heavy for production."],
-  ["alpine", "Alpine Linux (~60MB). Smallest, but musl libc can break native gems (pg, nokogiri). Avoid for production."],
+  ["slim",   "Debian with only what the app needs (~200MB). Recommended; the only one tested."],
+  ["full",   "Full Debian with many tools preinstalled (~1GB). Handy for poking around in the container; slower to build."],
+  ["alpine", "Alpine Linux (~60MB). Smallest, but native gems (pg, nokogiri) may fail to build. Not tested."],
 ].freeze
 
 PROMPT = TTY::Prompt.new(interrupt: :exit)
@@ -114,7 +115,7 @@ rails_flags = []
 loop do
   app_type    = pick("What type of application?", APP_TYPES, key: "APP_TYPE")
   db_choice   = pick("Which database?", DATABASES, key: "DB")
-  docker_base = pick("Which Docker base image for Ruby?", DOCKER_BASES, key: "DOCKER_BASE")
+  docker_base = pick("Which base image for the development container (Dockerfile.dev)? The production Dockerfile always uses slim.", DOCKER_BASES, key: "DOCKER_BASE")
 
   rails_flags = ["-d", { "PostgreSQL" => "postgresql", "MySQL" => "mysql", "SQLite" => "sqlite3" }.fetch(db_choice)]
   case app_type
@@ -131,7 +132,7 @@ loop do
   puts "  App name:     \e[32m#{app_name}\e[0m"
   puts "  App type:     #{app_type}"
   puts "  Database:     #{db_choice}"
-  puts "  Docker base:  #{docker_base}"
+  puts "  Dev image:    #{docker_base} (production Dockerfile: slim)"
   puts "  \e[90mCommand: rails new #{app_name} #{rails_flags.join(" ")}\e[0m"
   puts "─" * 70
 
