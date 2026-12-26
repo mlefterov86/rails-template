@@ -376,6 +376,12 @@ template_file ".rubocop.yml", <<~YAML
     Enabled: true
   RSpecRails:
     Enabled: true
+  # The rspec-rails generators write `type: :model` etc.; keep `rails generate` output lint-clean
+  RSpecRails/InferredSpecType:
+    Enabled: false
+  # Generated view specs check two things per example
+  RSpec/MultipleExpectations:
+    Max: 3
   FactoryBot:
     Enabled: true
 YAML
@@ -520,6 +526,10 @@ end
 # SPA: the Vite dev server proxies /api and /health to http://web:3000 and the request reaches
 # Rails with "Host: web:3000". Allow that host in development (Host Authorization).
 environment 'config.hosts << "web"', env: "development" if IS_SPA
+
+# `bin/rails generate` output (rspec-rails templates) doesn't follow the RuboCop config: let Rails run RuboCop's
+# autocorrect on generated files (the setting ships commented out in development.rb)
+uncomment_lines "config/environments/development.rb", /config\.generators\.apply_rubocop_autocorrect_after_generate!/
 
 # CORS is needed for API and SPA modes (cross-origin requests from separate frontend)
 # Monolith serves from same origin — not needed
@@ -1077,7 +1087,10 @@ if DOCKER_SETUP
     # Every target that uses Docker first runs bin/docker-env: it creates .env (random passwords)
     # if missing and moves a host port that is already in use to the next free one.
     .DEFAULT_GOAL := help
-    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes#{frontend_phony}
+    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes rails bundle#{IS_SPA ? " npm" : ""}#{frontend_phony}
+
+    # Arguments for make rails / bundle#{IS_SPA ? " / npm" : ""}, e.g. make rails ARGS="generate model Post title:string"
+    ARGS ?=
 
     help: ## Show this help
     \t@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\\033[36m%-20s\\033[0m %s\\n", $$1, $$2}'
@@ -1147,7 +1160,13 @@ if DOCKER_SETUP
 
     routes: env ## Print Rails routes
     \tdocker compose run --rm web bin/rails routes
-    #{frontend_recipes}
+
+    rails: env ## Any Rails command, e.g. make rails ARGS="generate model Post title:string"
+    \tdocker compose run --rm web bin/rails $(ARGS)
+
+    bundle: env ## Any Bundler command, e.g. make bundle ARGS="add pundit"
+    \tdocker compose run --rm web bundle $(ARGS)
+    #{IS_SPA ? "\nnpm: env ## Any npm command, e.g. make npm ARGS=\"install dayjs\"\n\tdocker compose run --rm vite npm $(ARGS)\n" : ""}#{frontend_recipes}
   MAKEFILE
 end
 
@@ -2537,6 +2556,8 @@ after_bundle do
   readme << "| `make lint` / `make audit` | RuboCop / Brakeman + Bundler Audit |"
   readme << "| `make console` / `make db-console` / `make shell` | Rails console / database console / shell in the web container |"
   readme << "| `make migrate` / `make setup` | Run migrations / prepare the database (safe to re-run) |"
+  readme << "| `make rails ARGS=\"...\"` / `make bundle ARGS=\"...\"` | Any Rails or Bundler command, e.g. `make rails ARGS=\"generate model Post title:string\"`, `make bundle ARGS=\"add pundit\"` |"
+  readme << "| `make npm ARGS=\"...\"` | Any npm command, e.g. `make npm ARGS=\"install dayjs\"` |" if IS_SPA
   if IS_SPA
     readme << "| `make frontend-test` | Vitest (frontend tests) |" if USE_VITEST
     readme << "| `make frontend-lint` / `make frontend-build` | ESLint / TypeScript check + production build |"
