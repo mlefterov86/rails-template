@@ -52,11 +52,19 @@ parent="$(cd "$parent" && pwd)"
 [ ! -e "$parent/$name" ] || die "$parent/$name already exists."
 
 # ── Bootstrap image (cached after the first build) ───────────────────────────
-echo "  Preparing the bootstrap image (the first time takes a few minutes)..."
-if ! build_log="$(docker build -q -t "$IMAGE" "$REPO/bootstrap" 2>&1)"; then
-  printf '%s\n' "$build_log" >&2
-  die "Building the bootstrap image failed."
+# Latest Ruby, Rails and Node.js LTS (decision D-016): --pull checks for newer base images, and the
+# daily REFRESH value re-installs Rails once a day. Within a day the cached image is reused.
+echo "  Preparing the bootstrap image with the latest Ruby, Rails and Node.js LTS (first time: a few minutes)..."
+if ! build_log="$(docker build -q --pull --build-arg "REFRESH=$(date +%Y-%m-%d)" -t "$IMAGE" "$REPO/bootstrap" 2>&1)"; then
+  # Offline or registry unreachable: fall back to the image built before, if there is one
+  if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    red "  ! Could not refresh the bootstrap image (offline?): using the one built before." >&2
+  else
+    printf '%s\n' "$build_log" >&2
+    die "Building the bootstrap image failed."
+  fi
 fi
+docker run --rm "$IMAGE" sh -c 'echo "  Using Ruby $(ruby -e "print RUBY_VERSION"), Rails $(rails -v | cut -d" " -f2), Node.js $(node -v | tr -d v)"'
 
 # ── Run the generator in the container ───────────────────────────────────────
 run_args=(--rm
