@@ -99,7 +99,7 @@ In short: API Only = no HTML here; Monolith = HTML from Rails; SPA = HTML from R
 
 | Choice | Notes |
 |---|---|
-| **PostgreSQL** (recommended) | The Rails standard: JSON columns, full-text search, UUIDs. Image `postgres:18`. |
+| **PostgreSQL** (recommended) | The Rails standard: JSON columns, full-text search, UUIDs. Image `postgres:19`. |
 | **MySQL** | Widely used. Image `mysql:9.7` (LTS). The app connects as root (local development). |
 | **SQLite** | No database server, files in `storage/` (Rails' default, not in git). For prototypes; not for production with many users. |
 
@@ -237,19 +237,23 @@ TEMPLATE_APP_TYPE="API Only" TEMPLATE_DB=PostgreSQL TEMPLATE_DEFAULTS=yes ./new-
 
 ## Versions
 
-Checked on 2026-11-03, updated 2026-12-24 (the bootstrap image uses `ruby:4.0` and `node:lts`, so patch versions
-follow upstream):
+New projects start on the newest versions (decisions D-014, D-016):
 
-| Component | Version |
-|---|---|
-| Ruby / Rails | 4.0 (4.0.10 on 2026-12-24) / 8.1.4 (generated apps get 8.1.4.1 through `~> 8.1.4`) |
-| image_processing (Active Storage) | 2.x with ruby-vips (the 1.x that Rails generates has critical advisories) |
-| Node.js | 26 (LTS) |
-| PostgreSQL / MySQL / Redis | 18 / 9.7 LTS / 8 |
-| Vite / React / React Router | 8.3 / 19.3 / 8.5 |
-| Tailwind CSS | 4.3 |
-| TypeScript | 6.0 (7.0 is out, but typescript-eslint supports < 6.1 so far) |
-| ESLint / Vitest | 10 / 5.1 |
+| What | How it is chosen | Today (2026-12-27) |
+|---|---|---|
+| Ruby, Rails | latest stable, when `./new-app` runs (the bootstrap image is refreshed once a day) | Ruby 4.0.10, Rails 8.1.4.1 |
+| Node.js | latest LTS, same way | 26.15.1 |
+| PostgreSQL / MySQL / Redis | major tag set in the template (`SERVICE_IMAGES`); apps get patch releases, never a new major on their own | 19 / 9.7 LTS / 8 |
+| npm packages (SPA) | newest release within the major set in the template (`NPM_VERSIONS`) | Vite 8, React 19, React Router 8, Tailwind 4, ESLint 10, Vitest 5, ... |
+| TypeScript | stays on 6.0 until typescript-eslint supports 7 | 6.0 |
+| image_processing (Active Storage) | 2.x with ruby-vips (the 1.x that Rails generates has critical advisories) | 2.x |
+
+A generated app records the exact versions it was created with (Ruby and Node image tags, `Gemfile.lock`,
+`package-lock.json`), so it stays reproducible.
+
+**Maintaining the template:** `make versions` (in this repository) lists the latest releases next to the versions in
+the template and flags new majors. Adopt a new major in the versions block at the top of `rails_template.rb` after
+testing a generated app.
 
 ---
 
@@ -291,7 +295,8 @@ follow upstream):
 | `new-app` | Entry point (bash, on your computer): checks, builds the bootstrap image, runs the generator in Docker |
 | `bootstrap/Dockerfile` | The bootstrap image: Ruby, Node.js, Rails, tty-prompt |
 | `bootstrap/new_app.rb` | Runs in the container: the first questions and `rails new` |
-| `rails_template.rb` | The Rails application template: the rest of the questions and the whole setup |
+| `rails_template.rb` | The Rails application template: the rest of the questions and the whole setup; versions block at the top |
+| `Makefile`, `scripts/versions.rb` | `make versions`: latest releases next to the template's versions |
 
 ## License
 
