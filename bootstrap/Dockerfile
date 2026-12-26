@@ -11,7 +11,7 @@ ARG NODE_VERSION=lts
 FROM node:${NODE_VERSION}-slim AS node
 
 FROM ruby:${RUBY_VERSION}
-ARG RAILS_VERSION=8.1.4
+ARG RAILS_VERSION=8.1.4.1
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
