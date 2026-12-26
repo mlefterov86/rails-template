@@ -1287,6 +1287,20 @@ if IS_SPA
       build: {
         outDir: '../../public/vite',
         emptyOutDir: true,
+        rollupOptions: {
+          output: {
+            // Libraries in their own files: a small app chunk, better browser caching, and no
+            // "chunks larger than 500 kB" warning (React + Radix in one file were over 500 kB)
+            manualChunks(id: string) {
+              if (!id.includes('node_modules')) return undefined
+              // Devtools stay a separate, lazily loaded chunk (only fetched in development)
+              if (id.includes('query-devtools')) return undefined
+              if (id.includes('@radix-ui')) return 'vendor-radix'
+              if (/node_modules\\/(react|react-dom|react-router|scheduler)\\//.test(id)) return 'vendor-react'
+              return 'vendor'
+            },
+          },
+        },
       },
       #{vitest_config}
     })
