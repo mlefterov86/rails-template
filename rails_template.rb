@@ -2429,8 +2429,97 @@ after_bundle do
     ```
   MD
 
+  # ──────────────────────────────────────────────────────────────────────────
+  # README.md — replaces the Rails placeholder ("This README would normally document ...")
+  # ──────────────────────────────────────────────────────────────────────────
+  app_title = app_name.tr("_-", " ").split.map(&:capitalize).join(" ")
+  stack = { IS_API => "Rails API (JSON only, no frontend)",
+            IS_MONO => "Rails with server-rendered pages: Hotwire (Turbo + Stimulus) and Tailwind CSS",
+            IS_SPA => "Rails API + React/TypeScript frontend (Vite, Tailwind CSS) in `app/javascript/src`" }[true]
+  extras = []
+  extras << "Ransack (search/sort)" if USE_RANSACK
+  extras << "Kaminari (pagination)" if USE_PAGINATION
+  extras << "Devise (authentication)" if USE_AUTH
+  extras << "jsonapi-serializer" if USE_SERIALIZER
+  extras << "Sidekiq + Redis (background jobs)" if USE_SIDEKIQ
+  if IS_SPA
+    extras << "TanStack Query" if USE_REACT_QUERY
+    extras << "Zustand" if USE_ZUSTAND
+    extras << "React Hook Form + Zod" if USE_HOOK_FORM
+    extras << "Radix UI Themes" if USE_RADIX
+    extras << "MSW" if USE_MSW
+    extras << "Vitest + Testing Library" if USE_VITEST
+    extras << "Husky + lint-staged" if USE_HUSKY
+    extras << "Prettier" if USE_PRETTIER
+  end
+
+  readme = []
+  readme << "# #{app_title}"
+  readme << ""
+  readme << "#{stack}, with #{DB_CHOICE}. Ruby #{CURRENT_RUBY_VERSION}, Rails #{CURRENT_RAILS_VERSION}#{IS_SPA ? ", Node.js #{node_major}" : ""}."
+  readme << "Everything runs in Docker: the only requirements are **Docker** (OrbStack, Docker Desktop or Docker Engine),"
+  readme << "**git** and **make**. Nothing else is installed on your computer."
+  readme << ""
+  readme << "Included: #{extras.join(", ")}." unless extras.empty?
+  readme << "" unless extras.empty?
+  readme << "## Quick start"
+  readme << ""
+  readme << "```sh"
+  readme << "git clone <repo-url> #{app_name}"
+  readme << "cd #{app_name}"
+  readme << "make up-d          # creates .env (random passwords), starts everything, waits, prints the URLs"
+  readme << "make test-smoke    # quick check that everything works"
+  readme << "```"
+  readme << ""
+  readme << "The first `make up-d` builds the Docker images and takes a few minutes. `make urls` prints the URLs again."
+  readme << "Host ports come from `.env` and are bound to 127.0.0.1; if a port is in use, the next free one is picked."
+  readme << ""
+  readme << "## Common commands"
+  readme << ""
+  readme << "| Command | What it does |"
+  readme << "|---|---|"
+  readme << "| `make up-d` / `make down` | Start in the background / stop (data is kept) |"
+  readme << "| `make urls` / `make logs` | Show the URLs / follow the logs |"
+  readme << "| `make test` / `make test-smoke` | All RSpec tests / smoke tests |"
+  readme << "| `make lint` / `make audit` | RuboCop / Brakeman + Bundler Audit |"
+  readme << "| `make console` / `make db-console` / `make shell` | Rails console / database console / shell in the web container |"
+  readme << "| `make migrate` / `make setup` | Run migrations / prepare the database (safe to re-run) |"
+  if IS_SPA
+    readme << "| `make frontend-test` | Vitest (frontend tests) |" if USE_VITEST
+    readme << "| `make frontend-lint` / `make frontend-build` | ESLint / TypeScript check + production build |"
+  end
+  readme << "| `make down-v` | Stop and delete the volumes (**deletes the database**) |"
+  readme << "| `make help` | All commands |"
+  readme << ""
+  readme << "## Project layout"
+  readme << ""
+  readme << "- `app/`, `config/`, `db/`: the Rails application"
+  readme << "- `app/javascript/src/`: the React app (entry `main.tsx`, routes in `App.tsx`)" if IS_SPA
+  readme << "- `app/views/`, `app/javascript/controllers/`, `app/assets/tailwind/`: pages, Stimulus controllers, Tailwind" if IS_MONO
+  readme << "- `spec/`: RSpec tests (`spec/smoke/` checks the setup)"
+  readme << "- `docker-compose.yml`, `Dockerfile.dev`, `Makefile`, `bin/docker-env`: local development in Docker"
+  readme << "- `Dockerfile`, `config/deploy.yml`: production image and Kamal deploy configuration"
+  readme << "- `.github/workflows/ci.yml`, `.github/dependabot.yml`: CI and dependency updates"
+  readme << ""
+  readme << "## CI and dependency updates"
+  readme << ""
+  readme << "GitHub Actions runs the audit, RuboCop and RSpec#{IS_SPA ? ", plus npm audit, ESLint, the production build#{USE_PRETTIER ? ", Prettier" : ""}#{USE_VITEST ? " and Vitest" : ""}" : ""}"
+  readme << "on every push and pull request to `main`/`develop`, daily at 05:00 UTC and on demand (Actions → CI → Run workflow)."
+  readme << "Dependabot opens weekly update pull requests. For immediate security updates, switch on"
+  readme << "**Settings → Code security → Dependabot security updates** in the GitHub repository."
+  readme << ""
+  readme << "## More"
+  readme << ""
+  readme << "[DEVELOPMENT.md](DEVELOPMENT.md): the full developer guide (Docker services, database, testing, deployment)."
+  readme << ""
+  readme << "> `.env` is created once by `make` and is not in git. The database keeps the password it was created with:"
+  readme << "> if you delete `.env`, also run `make down-v` (deletes the database) before `make up-d`."
+  readme << ""
+  readme << "Generated with rails_template.rb on #{Time.now.strftime("%Y-%m-%d")}."
+  template_file "README.md", readme.join("\n") + "\n"
+
   template_file "DEVELOPMENT.md", <<~MD
-    # #{app_name.tr("_-", " ").split.map(&:capitalize).join(" ")} — Developer Guide
+    # #{app_title} — Developer Guide
 
     > Generated by `rails_template.rb` · #{Time.now.strftime("%Y-%m-%d")}
     > App type: **#{APP_TYPE}** · Database: **#{DB_CHOICE}** · Development: **Docker only**
@@ -2747,7 +2836,7 @@ after_bundle do
   # so check the key files and that the app boots, and stop loudly if not.
   # ──────────────────────────────────────────────────────────────────────────
   required_files = %w[
-    Gemfile.lock config/database.yml .rubocop.yml .env.example
+    Gemfile.lock config/database.yml .rubocop.yml .env.example README.md DEVELOPMENT.md
     spec/rails_helper.rb spec/smoke/rails_smoke_spec.rb app/controllers/health_controller.rb
     .github/workflows/ci.yml .github/dependabot.yml
   ]
@@ -2758,6 +2847,11 @@ after_bundle do
   unless missing.empty?
     say "\n  ✗ Setup is incomplete, missing: #{missing.join(", ")}", :red
     say "    Look for errors in the output above.", :red
+    exit 1
+  end
+
+  if File.read("README.md").include?("This README would normally document")
+    say "\n  ✗ README.md is still the Rails placeholder.", :red
     exit 1
   end
 
