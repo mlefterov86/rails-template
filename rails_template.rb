@@ -1099,11 +1099,12 @@ if DOCKER_SETUP
     \tdocker compose up -d --wait
     \t@$(MAKE) --no-print-directory urls
 
+    # down/down-v also work without .env (docker-compose.yml requires DATABASE_PASSWORD; stopping doesn't need it)
     down: ## Stop all services
-    \tdocker compose down
+    \tDATABASE_PASSWORD=$${DATABASE_PASSWORD:-unused} docker compose down
 
     down-v: ## Stop and remove volumes (full reset, deletes the database)
-    \tdocker compose down -v
+    \tDATABASE_PASSWORD=$${DATABASE_PASSWORD:-unused} docker compose down -v
 
     build: env ## Rebuild Docker images
     \tdocker compose build
@@ -1626,7 +1627,23 @@ if DOCKER_SETUP
       fi
     }
 
+    if [ ! -f .env ] && [ ! -f .env.example ]; then
+      echo "Neither .env nor .env.example exists: restore .env.example from git (git checkout .env.example)." >&2
+      exit 1
+    fi
+
     if [ ! -f .env ]; then
+      # The database volume keeps the password it was created with: a new .env (with a new random password)
+      # would not match it. Stop and explain instead of creating one.
+      project=${COMPOSE_PROJECT_NAME:-$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')}
+      old_db=$(docker volume ls -q 2>/dev/null | grep -E "^${project}_(postgresql|mysql)_data\$" || true)
+      if [ -n "$old_db" ]; then
+        echo "There is no .env, but the database volume $old_db from before still exists." >&2
+        echo "It keeps the password from the old .env, so a new .env with a new password would not work." >&2
+        echo "  - Restore the old .env (e.g. from a backup), or" >&2
+        echo "  - run 'make down-v' to delete the old database, then 'make up-d' again." >&2
+        exit 1
+      fi
       cp .env.example .env
       for key in $(sed -n 's/^\([A-Z_]*\)=generate-me$/\1/p' .env); do
         if [ "$key" = SECRET_KEY_BASE ]; then set_var "$key" "$(random_hex 64)"; else set_var "$key" "$(random_hex 16)"; fi
@@ -1668,6 +1685,8 @@ append_to_file ".gitignore", <<~TEXT
   .env
   .env.local
   .env.*.local
+  # Rails' /.env* above also matches .env.example: keep it in git (make creates .env from it on a new computer)
+  !/.env.example
 
   # Node
   node_modules/
@@ -2889,6 +2908,12 @@ after_bundle do
 
   if File.read("README.md").include?("This README would normally document")
     say "\n  ✗ README.md is still the Rails placeholder.", :red
+    exit 1
+  end
+
+  # .env.example must be committed: on a new computer `make` creates .env from it
+  if system("git", "check-ignore", "-q", ".env.example")
+    say "\n  ✗ .env.example is ignored by .gitignore, so a clone would not have it.", :red
     exit 1
   end
 
