@@ -24,6 +24,44 @@ CURRENT_RUBY_VERSION  = RUBY_VERSION
 CURRENT_RAILS_VERSION = Rails::VERSION::STRING
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Versions — the one place to update them (decisions D-014, D-016)
+# ──────────────────────────────────────────────────────────────────────────────
+# - Ruby, Rails and Node.js are not here: they come from the bootstrap image, refreshed by ./new-app
+#   (latest stable Ruby and Rails, latest Node.js LTS).
+# - Services: major tags. Apps get the newest patch releases but never jump a major on their own
+#   (a PostgreSQL major upgrade needs a data migration).
+# - npm packages: "^major.minor" = the newest release within the major this template was tested with.
+# `make versions` (in the template repo) shows the latest releases next to these.
+
+SERVICE_IMAGES = {
+  "PostgreSQL" => "postgres:18",
+  "MySQL"      => "mysql:9.7", # MySQL LTS
+  "Redis"      => "redis:8-alpine",
+}.freeze
+
+NPM_VERSIONS = {
+  # React app (always)
+  "react" => "^19.3.1", "react-dom" => "^19.3.1", "react-router" => "^8.5.1",
+  "@vitejs/plugin-react" => "^6.2.1", "vite" => "^8.3.5",
+  # TypeScript stays on 6.0: typescript-eslint supports TypeScript < 6.1 (decision D-009)
+  "typescript" => "~6.0.3", "@types/react" => "^19.3.0", "@types/react-dom" => "^19.3.0",
+  "tailwindcss" => "^4.3.4", "@tailwindcss/vite" => "^4.3.4",
+  "eslint" => "^10.14.0", "@eslint/js" => "^10.0.1", "typescript-eslint" => "^8.72.1",
+  "eslint-plugin-react-hooks" => "^7.1.1", "eslint-plugin-react-refresh" => "^0.5.7", "globals" => "^17.14.0",
+  # Optional packages
+  "@tanstack/react-query" => "^5.105.3", "@tanstack/react-query-devtools" => "^5.105.3",
+  "zustand" => "^5.0.16",
+  "react-hook-form" => "^7.91.0", "@hookform/resolvers" => "^7.0.1", "zod" => "^4.6.7",
+  "@radix-ui/themes" => "^3.3.0",
+  "vitest" => "^5.1.0", "@vitest/ui" => "^5.1.0", "@vitest/coverage-v8" => "^5.1.0",
+  "@testing-library/react" => "^16.3.3", "@testing-library/dom" => "^10.4.2",
+  "@testing-library/jest-dom" => "^7.0.1", "@testing-library/user-event" => "^14.6.8", "jsdom" => "^30.1.3",
+  "msw" => "^3.0.3",
+  "prettier" => "^3.9.10", "prettier-plugin-tailwindcss" => "^0.8.1",
+  "husky" => "^9.1.7", "lint-staged" => "^17.6.0",
+}.freeze
+
+# ──────────────────────────────────────────────────────────────────────────────
 # TTY::Prompt — arrow-key navigation
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -165,8 +203,8 @@ DB_CHOICE = ask_choice_with_desc(
   key: "DB"
 )
 DB_ADAPTER = { "PostgreSQL" => "pg", "MySQL" => "mysql2", "SQLite" => "sqlite3" }[DB_CHOICE]
-DB_IMAGE   = { "PostgreSQL" => "postgres:18", "MySQL" => "mysql:9.7", "SQLite" => nil }[DB_CHOICE]
-REDIS_IMAGE = "redis:8-alpine"
+DB_IMAGE    = SERVICE_IMAGES[DB_CHOICE] # nil for SQLite
+REDIS_IMAGE = SERVICE_IMAGES.fetch("Redis")
 DB_PORT_DEFAULT = { "PostgreSQL" => 5432, "MySQL" => 3306, "SQLite" => nil }[DB_CHOICE]
 
 # Frontend (only for SPA)
@@ -1170,64 +1208,29 @@ end
 # ──────────────────────────────────────────────────────────────────────────────
 
 if IS_SPA
-  # package.json
-  # Versions: latest stable as of 2026-11-03 (see docs/decisions.md D-009).
-  # TypeScript stays on 6.0: typescript-eslint supports TypeScript < 6.1.
-  pkg_deps = {
-    "react" => "^19.3.1",
-    "react-dom" => "^19.3.1",
-    "react-router" => "^8.5.1"
-  }
-  pkg_deps["@tanstack/react-query"] = "^5.105.3"           if USE_REACT_QUERY
-  pkg_deps["@tanstack/react-query-devtools"] = "^5.105.3"  if USE_REACT_QUERY
-  pkg_deps["zustand"] = "^5.0.16"                          if USE_ZUSTAND
-  if USE_HOOK_FORM
-    pkg_deps["react-hook-form"] = "^7.91.0"
-    pkg_deps["@hookform/resolvers"] = "^7.0.1"
-    pkg_deps["zod"] = "^4.6.7"
-  end
-  pkg_deps["@radix-ui/themes"] = "^3.3.0" if USE_RADIX
+  # package.json — versions come from NPM_VERSIONS at the top of this file
+  npm_versions_for = ->(*names) { names.to_h { |name| [name, NPM_VERSIONS.fetch(name)] } }
 
-  pkg_dev_deps = {
-    "@vitejs/plugin-react" => "^6.2.1",
-    "vite" => "^8.3.5",
-    "typescript" => "~6.0.3",
-    "@types/react" => "^19.3.0",
-    "@types/react-dom" => "^19.3.0",
-    "tailwindcss" => "^4.3.4",
-    "@tailwindcss/vite" => "^4.3.4",
-    "eslint" => "^10.14.0",
-    "@eslint/js" => "^10.0.1",
-    "typescript-eslint" => "^8.72.1",
-    "eslint-plugin-react-hooks" => "^7.1.1",
-    "eslint-plugin-react-refresh" => "^0.5.7",
-    "globals" => "^17.14.0"
-  }
+  pkg_deps = npm_versions_for.call("react", "react-dom", "react-router")
+  pkg_deps.merge!(npm_versions_for.call("@tanstack/react-query", "@tanstack/react-query-devtools")) if USE_REACT_QUERY
+  pkg_deps.merge!(npm_versions_for.call("zustand")) if USE_ZUSTAND
+  pkg_deps.merge!(npm_versions_for.call("react-hook-form", "@hookform/resolvers", "zod")) if USE_HOOK_FORM
+  pkg_deps.merge!(npm_versions_for.call("@radix-ui/themes")) if USE_RADIX
 
+  pkg_dev_deps = npm_versions_for.call(
+    "@vitejs/plugin-react", "vite", "typescript", "@types/react", "@types/react-dom",
+    "tailwindcss", "@tailwindcss/vite", "eslint", "@eslint/js", "typescript-eslint",
+    "eslint-plugin-react-hooks", "eslint-plugin-react-refresh", "globals"
+  )
   if USE_VITEST
-    pkg_dev_deps["vitest"] = "^5.1.0"
-    pkg_dev_deps["@vitest/ui"] = "^5.1.0"
-    pkg_dev_deps["@vitest/coverage-v8"] = "^5.1.0"
-    pkg_dev_deps["@testing-library/react"] = "^16.3.3"
-    pkg_dev_deps["@testing-library/dom"] = "^10.4.2"
-    pkg_dev_deps["@testing-library/jest-dom"] = "^7.0.1"
-    pkg_dev_deps["@testing-library/user-event"] = "^14.6.8"
-    pkg_dev_deps["jsdom"] = "^30.1.3"
+    pkg_dev_deps.merge!(npm_versions_for.call(
+      "vitest", "@vitest/ui", "@vitest/coverage-v8", "@testing-library/react", "@testing-library/dom",
+      "@testing-library/jest-dom", "@testing-library/user-event", "jsdom"
+    ))
   end
-
-  if USE_MSW
-    pkg_dev_deps["msw"] = "^3.0.3"
-  end
-
-  if USE_PRETTIER
-    pkg_dev_deps["prettier"] = "^3.9.10"
-    pkg_dev_deps["prettier-plugin-tailwindcss"] = "^0.8.1"
-  end
-
-  if USE_HUSKY
-    pkg_dev_deps["husky"] = "^9.1.7"
-    pkg_dev_deps["lint-staged"] = "^17.6.0"
-  end
+  pkg_dev_deps.merge!(npm_versions_for.call("msw")) if USE_MSW
+  pkg_dev_deps.merge!(npm_versions_for.call("prettier", "prettier-plugin-tailwindcss")) if USE_PRETTIER
+  pkg_dev_deps.merge!(npm_versions_for.call("husky", "lint-staged")) if USE_HUSKY
 
   pkg_scripts = {
     "dev" => "vite",
