@@ -34,7 +34,7 @@ CURRENT_RAILS_VERSION = Rails::VERSION::STRING
 # `make versions` (in the template repo) shows the latest releases next to these.
 
 SERVICE_IMAGES = {
-  "PostgreSQL" => "postgres:18",
+  "PostgreSQL" => "postgres:19",
   "MySQL"      => "mysql:9.7", # MySQL LTS
   "Redis"      => "redis:8-alpine",
 }.freeze
@@ -55,7 +55,7 @@ NPM_VERSIONS = {
   "@radix-ui/themes" => "^3.3.0",
   "vitest" => "^5.1.0", "@vitest/ui" => "^5.1.0", "@vitest/coverage-v8" => "^5.1.0",
   "@testing-library/react" => "^16.3.3", "@testing-library/dom" => "^10.4.2",
-  "@testing-library/jest-dom" => "^7.0.1", "@testing-library/user-event" => "^14.6.8", "jsdom" => "^30.1.3",
+  "@testing-library/jest-dom" => "^8.0.0", "@testing-library/user-event" => "^14.6.8", "jsdom" => "^31.3.0",
   "msw" => "^3.0.3",
   "prettier" => "^3.9.10", "prettier-plugin-tailwindcss" => "^0.8.1",
   "husky" => "^9.1.7", "lint-staged" => "^17.6.0",
