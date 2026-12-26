@@ -1087,7 +1087,7 @@ if DOCKER_SETUP
     # Every target that uses Docker first runs bin/docker-env: it creates .env (random passwords)
     # if missing and moves a host port that is already in use to the next free one.
     .DEFAULT_GOAL := help
-    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes rails bundle#{IS_SPA ? " npm" : ""}#{frontend_phony}
+    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes kamal rails bundle#{IS_SPA ? " npm" : ""}#{frontend_phony}
 
     # Arguments for make rails / bundle#{IS_SPA ? " / npm" : ""}, e.g. make rails ARGS="generate model Post title:string"
     ARGS ?=
@@ -1160,6 +1160,17 @@ if DOCKER_SETUP
 
     routes: env ## Print Rails routes
     \tdocker compose run --rm web bin/rails routes
+
+    # Kamal runs in its official image (Docker CLI + SSH inside), the version from Gemfile.lock. SSH keys come from
+    # your SSH agent (ssh-add), images are built with this Docker.
+    KAMAL_VERSION = $(shell sed -n 's/^    kamal (\\(.*\\))$$/\\1/p' Gemfile.lock)
+    SSH_AGENT_SOCK = $(if $(filter Darwin,$(shell uname)),/run/host-services/ssh-auth.sock,$(SSH_AUTH_SOCK))
+
+    kamal: ## Kamal deploy commands, e.g. make kamal ARGS="setup" / ARGS="deploy" / ARGS="logs"
+    \tdocker run $$([ -t 0 ] && echo -it) --rm -v "$(CURDIR):/workdir" \\
+    \t  -v "$(SSH_AGENT_SOCK):/run/host-services/ssh-auth.sock" -e SSH_AUTH_SOCK=/run/host-services/ssh-auth.sock \\
+    \t  -v /var/run/docker.sock:/var/run/docker.sock -e KAMAL_REGISTRY_PASSWORD \\
+    \t  ghcr.io/basecamp/kamal:v$(KAMAL_VERSION) $(ARGS)
 
     rails: env ## Any Rails command, e.g. make rails ARGS="generate model Post title:string"
     \tdocker compose run --rm web bin/rails $(ARGS)
@@ -2558,6 +2569,7 @@ after_bundle do
   readme << "| `make migrate` / `make setup` | Run migrations / prepare the database (safe to re-run) |"
   readme << "| `make rails ARGS=\"...\"` / `make bundle ARGS=\"...\"` | Any Rails or Bundler command, e.g. `make rails ARGS=\"generate model Post title:string\"`, `make bundle ARGS=\"add pundit\"` |"
   readme << "| `make npm ARGS=\"...\"` | Any npm command, e.g. `make npm ARGS=\"install dayjs\"` |" if IS_SPA
+  readme << "| `make kamal ARGS=\"...\"` | Deploy with Kamal, e.g. `make kamal ARGS=\"deploy\"` (see DEVELOPMENT.md) |"
   if IS_SPA
     readme << "| `make frontend-test` | Vitest (frontend tests) |" if USE_VITEST
     readme << "| `make frontend-lint` / `make frontend-build` | ESLint / TypeScript check + production build |"
@@ -2861,45 +2873,32 @@ after_bundle do
     | Job | Runs |
     |-----|------|
     | `ruby-tests` | bundler-audit, brakeman, rubocop, rspec |
-    #{IS_SPA ? "| `frontend-tests` | eslint#{USE_PRETTIER ? ", prettier" : ""}#{USE_VITEST ? ", vitest" : ""} |" : ""}
+    #{IS_SPA ? "| `frontend-tests` | npm audit (production deps), eslint, npm run build#{USE_PRETTIER ? ", prettier" : ""}#{USE_VITEST ? ", vitest" : ""} |" : ""}
 
-    Triggers on push/PR to `main` and `develop`.
+    Triggers on push/PR to `main` and `develop`, daily at 05:00 UTC (new security advisories) and on demand
+    (Actions → CI → Run workflow). Dependabot (`.github/dependabot.yml`) opens weekly update pull requests.
 
     ---
 
     ## Production deployment (Kamal)
 
-    First deploy:
+    Kamal runs in its official Docker image through `make kamal ARGS="..."` (no Ruby needed on your computer; the
+    image version matches `kamal` in Gemfile.lock). It uses your SSH agent for the server and this Docker for builds.
 
-    ```bash
-    bundle exec kamal setup
-    ```
+    Before the first deploy:
 
-    Deploy update:
+    1. Fill in `config/deploy.yml` (servers, registry, domain) and `.kamal/secrets`.
+    2. Load your SSH key into the agent: `ssh-add` (check with `ssh-add -l`).
+    3. If your registry needs a password: `export KAMAL_REGISTRY_PASSWORD=...` in the shell (passed through).
 
-    ```bash
-    bundle exec kamal deploy
-    ```
-
-    Rollback:
-
-    ```bash
-    bundle exec kamal rollback
-    ```
-
-    Remote Rails console:
-
-    ```bash
-    bundle exec kamal console
-    ```
-
-    Remote logs:
-
-    ```bash
-    bundle exec kamal logs
-    ```
-
-    Configure `config/deploy.yml` before first deploy.
+    | Command | What it does |
+    |---|---|
+    | `make kamal ARGS="setup"` | First deploy (installs Docker on the server, starts the app) |
+    | `make kamal ARGS="deploy"` | Deploy an update |
+    | `make kamal ARGS="rollback <version>"` | Roll back to an earlier version |
+    | `make kamal ARGS="app logs -f"` | Follow the remote logs |
+    | `make kamal ARGS="console"` | Remote Rails console (alias in `config/deploy.yml`) |
+    | `make kamal ARGS="config"` | Print the merged configuration (a quick check of deploy.yml) |
   MD
 
   # The generated React files come from templates with conditional lines: format them once.
