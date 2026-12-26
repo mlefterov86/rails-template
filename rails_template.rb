@@ -770,15 +770,25 @@ else
   SH
 end
 
+# Node.js in the dev image: exactly the version of the bootstrap image that ran the first `npm install`
+# (copied from the official node image, like bootstrap/Dockerfile). A different npm (NodeSource gave a newer one)
+# rewrote package-lock.json on the first `npm install` in the vite container.
+dev_node_stage = if IS_SPA && DOCKER_BASE != "alpine"
+  "# Node.js #{node_version}: the same version (and npm) as the image that generated package-lock.json\n" \
+    "FROM node:#{node_version}-slim AS node\n"
+else
+  ""
+end
+
 dev_node_install = if IS_SPA
   if DOCKER_BASE == "alpine"
     "RUN apk add --no-cache nodejs npm"
   else
     <<~SH.strip
-      # Install Node.js #{node_major}.x (detected from host: node -v → #{node_version})
-      RUN curl -fsSL https://deb.nodesource.com/setup_#{node_major}.x | bash - && \\
-          apt-get install -y nodejs && \\
-          rm -rf /var/lib/apt/lists /var/cache/apt/archives
+      COPY --from=node /usr/local/bin/node /usr/local/bin/node
+      COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+      RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \\
+          ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
     SH
   end
 else
@@ -786,6 +796,7 @@ else
 end
 
 template_file "Dockerfile.dev", <<~DOCKERFILE
+  #{dev_node_stage}
   FROM ruby:#{docker_base_tag}
 
   #{dev_sys_packages}
