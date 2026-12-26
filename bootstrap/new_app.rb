@@ -37,9 +37,8 @@ DATABASES = [
 
 # Only the development image (Dockerfile.dev) uses this choice; the production Dockerfile is always -slim.
 DOCKER_BASES = [
-  ["slim",   "Debian with only what the app needs (~200MB). Recommended; the only one tested."],
-  ["full",   "Full Debian with many tools preinstalled (~1GB). Handy for poking around in the container; slower to build."],
-  ["alpine", "Alpine Linux (~60MB). Smallest, but native gems (pg, nokogiri) may fail to build. Not tested."],
+  ["slim",   "Debian with only what the app needs (dev image ~0.9 GB). Recommended."],
+  ["full",   "Full Debian with many tools preinstalled (dev image ~1.4 GB). Handy for poking around in the container; slower to build."],
 ].freeze
 
 PROMPT = TTY::Prompt.new(interrupt: :exit)

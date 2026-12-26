@@ -108,11 +108,13 @@ In short: API Only = no HTML here; Monolith = HTML from Rails; SPA = HTML from R
 The Linux base of the **development** image (`Dockerfile.dev`), where `web`, `sidekiq` and the tests run.
 **The production `Dockerfile` always uses `slim`**, whatever you choose here.
 
-| Choice | Size | Notes |
+| Choice | Dev image size | Notes |
 |---|---|---|
-| **slim** (recommended) | ~200 MB | Debian with only what the app needs. Compatible with all gems. **The only one tested.** |
-| **full** | ~1 GB | Debian with many tools preinstalled: handy for poking around in the container, slower to build. Not tested. |
-| **alpine** | ~60 MB | Smallest, but uses musl instead of glibc: native gems (`pg`, `nokogiri`) may fail to build. Not tested. |
+| **slim** (recommended) | ~0.9 GB | Debian with only what the app needs. Compatible with all gems. |
+| **full** | ~1.4 GB | Debian with many tools preinstalled: handy for poking around in the container, slower to build. |
+
+(Sizes measured for a generated app, including build tools and gems. Alpine is not offered: it did not start out of
+the box and its dev image was bigger than slim's.)
 
 ### 4. Summary: Proceed / Start over / Cancel
 
@@ -220,7 +222,7 @@ TEMPLATE_APP_TYPE="API Only" TEMPLATE_DB=PostgreSQL TEMPLATE_DEFAULTS=yes ./new-
 |---|---|
 | `TEMPLATE_APP_TYPE` | `API Only` · `Monolith (Rails-native frontend)` · `SPA (React + Vite frontend)` |
 | `TEMPLATE_DB` | `PostgreSQL` · `MySQL` · `SQLite` |
-| `TEMPLATE_DOCKER_BASE` | `slim` · `full` · `alpine` |
+| `TEMPLATE_DOCKER_BASE` | `slim` · `full` |
 | `TEMPLATE_RANSACK`, `TEMPLATE_KAMINARI`, `TEMPLATE_DEVISE`, `TEMPLATE_JSONAPI_SERIALIZER`, `TEMPLATE_SIDEKIQ` | `yes` · `no` |
 | `TEMPLATE_REACT_QUERY`, `TEMPLATE_ZUSTAND`, `TEMPLATE_HOOK_FORM`, `TEMPLATE_RADIX`, `TEMPLATE_MSW`, `TEMPLATE_VITEST`, `TEMPLATE_HUSKY`, `TEMPLATE_PRETTIER` (SPA) | `yes` · `no` |
 | `TEMPLATE_VITE_PORT` (SPA) | Vite port: a number between 1024 and 65535, default `3036` |
@@ -263,7 +265,6 @@ follow upstream):
 
 ## Known limitations
 
-- `full` and `alpine` development images are not tested; use `slim`.
 - The Kamal deploy commands in `DEVELOPMENT.md` (`bundle exec kamal ...`) still expect Ruby on your computer.
 - Ruby 4.0 prints warnings from gems in the test output: "method redefined" (devise/warden, turbo-rails),
   "CGI library is removed" and an obsolete-URI warning (capybara), and one from Action View in the Monolith frontend

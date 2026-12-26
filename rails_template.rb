@@ -134,9 +134,8 @@ DOCKER_SETUP = true
 DOCKER_BASE = ask_choice_with_desc(
   "Which base image for the development container (Dockerfile.dev)? The production Dockerfile always uses slim.",
   [
-    ["slim",   "Debian with only what the app needs (~200MB). Recommended; the only one tested."],
-    ["full",   "Full Debian with many tools preinstalled (~1GB). Handy for poking around in the container; slower to build."],
-    ["alpine", "Alpine Linux (~60MB). Smallest, but native gems (pg, nokogiri) may fail to build. Not tested."],
+    ["slim",   "Debian with only what the app needs (dev image ~0.9 GB). Recommended."],
+    ["full",   "Full Debian with many tools preinstalled (dev image ~1.4 GB). Handy for poking around in the container; slower to build."],
   ],
   key: "DOCKER_BASE"
 )
@@ -760,30 +759,21 @@ template_file "Dockerfile", <<~DOCKERFILE
 DOCKERFILE
 
 # ---- Dockerfile.dev ----
-docker_base_tag = case DOCKER_BASE
-                  when "slim"   then "#{CURRENT_RUBY_VERSION}-slim"
-                  when "alpine" then "#{CURRENT_RUBY_VERSION}-alpine"
-                  else CURRENT_RUBY_VERSION
-                  end
+# Debian only: slim (default) or full (alpine was dropped, decision D-015)
+docker_base_tag = DOCKER_BASE == "full" ? CURRENT_RUBY_VERSION : "#{CURRENT_RUBY_VERSION}-slim"
 
-# Build Dockerfile.dev package-install commands based on DOCKER_BASE (Alpine vs Debian)
-dev_sys_packages = if DOCKER_BASE == "alpine"
-  db_pkgs = { "PostgreSQL" => "postgresql-dev postgresql-client", "MySQL" => "mysql-dev mysql-client", "SQLite" => "sqlite" }[DB_CHOICE]
-  "RUN apk add --no-cache build-base curl git vips-dev yaml-dev openssl-dev pkgconf #{db_pkgs}".strip
-else
-  db_pkgs = { "PostgreSQL" => "libpq-dev postgresql-client", "MySQL" => "libmariadb-dev default-mysql-client", "SQLite" => "sqlite3" }[DB_CHOICE]
-  <<~SH.strip
-    RUN apt-get update -qq && \\
-        apt-get install --no-install-recommends -y \\
-          build-essential curl git libvips libssl-dev libyaml-dev #{db_pkgs} && \\
-        rm -rf /var/lib/apt/lists /var/cache/apt/archives
-  SH
-end
+db_pkgs = { "PostgreSQL" => "libpq-dev postgresql-client", "MySQL" => "libmariadb-dev default-mysql-client", "SQLite" => "sqlite3" }[DB_CHOICE]
+dev_sys_packages = <<~SH.strip
+  RUN apt-get update -qq && \\
+      apt-get install --no-install-recommends -y \\
+        build-essential curl git libvips libssl-dev libyaml-dev #{db_pkgs} && \\
+      rm -rf /var/lib/apt/lists /var/cache/apt/archives
+SH
 
 # Node.js in the dev image: exactly the version of the bootstrap image that ran the first `npm install`
 # (copied from the official node image, like bootstrap/Dockerfile). A different npm (NodeSource gave a newer one)
 # rewrote package-lock.json on the first `npm install` in the vite container.
-dev_node_stage = if IS_SPA && DOCKER_BASE != "alpine"
+dev_node_stage = if IS_SPA
   "# Node.js #{node_version}: the same version (and npm) as the image that generated package-lock.json\n" \
     "FROM node:#{node_version}-slim AS node\n"
 else
@@ -791,18 +781,12 @@ else
 end
 
 dev_node_install = if IS_SPA
-  if DOCKER_BASE == "alpine"
-    "RUN apk add --no-cache nodejs npm"
-  else
-    <<~SH.strip
-      COPY --from=node /usr/local/bin/node /usr/local/bin/node
-      COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
-      RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \\
-          ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
-    SH
-  end
-else
-  nil
+  <<~SH.strip
+    COPY --from=node /usr/local/bin/node /usr/local/bin/node
+    COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+    RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \\
+        ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+  SH
 end
 
 template_file "Dockerfile.dev", <<~DOCKERFILE
