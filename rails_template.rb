@@ -722,7 +722,7 @@ template_file "Dockerfile", <<~DOCKERFILE
 
   RUN apt-get update -qq && \\
       apt-get install --no-install-recommends -y \\
-        build-essential git #{DB_CHOICE == "PostgreSQL" ? "libpq-dev" : DB_CHOICE == "MySQL" ? "libmariadb-dev" : ""} libyaml-dev pkg-config && \\
+        build-essential git #{DB_CHOICE == "PostgreSQL" ? "libpq-dev" : DB_CHOICE == "MySQL" ? "libmariadb-dev" : ""} libssl-dev libyaml-dev pkg-config && \\
       rm -rf /var/lib/apt/lists /var/cache/apt/archives
 
   COPY Gemfile Gemfile.lock ./
@@ -759,13 +759,13 @@ docker_base_tag = case DOCKER_BASE
 # Build Dockerfile.dev package-install commands based on DOCKER_BASE (Alpine vs Debian)
 dev_sys_packages = if DOCKER_BASE == "alpine"
   db_pkgs = { "PostgreSQL" => "postgresql-dev postgresql-client", "MySQL" => "mysql-dev mysql-client", "SQLite" => "sqlite" }[DB_CHOICE]
-  "RUN apk add --no-cache build-base curl git vips-dev yaml-dev pkgconf #{db_pkgs}".strip
+  "RUN apk add --no-cache build-base curl git vips-dev yaml-dev openssl-dev pkgconf #{db_pkgs}".strip
 else
   db_pkgs = { "PostgreSQL" => "libpq-dev postgresql-client", "MySQL" => "libmariadb-dev default-mysql-client", "SQLite" => "sqlite3" }[DB_CHOICE]
   <<~SH.strip
     RUN apt-get update -qq && \\
         apt-get install --no-install-recommends -y \\
-          build-essential curl git libvips #{db_pkgs} && \\
+          build-essential curl git libvips libssl-dev libyaml-dev #{db_pkgs} && \\
         rm -rf /var/lib/apt/lists /var/cache/apt/archives
   SH
 end
@@ -906,7 +906,6 @@ unless DB_CHOICE == "SQLite"
 end
 compose << "    environment:"
 db_env.each { |line| compose << "      #{line}" }
-compose << "      DATABASE_URL: sqlite3:db/#{app_name}_development.sqlite3" if DB_CHOICE == "SQLite"
 compose << "      REDIS_URL: redis://redis:6379/0" if USE_SIDEKIQ
 compose << "      RAILS_ENV: development"
 compose << "    stdin_open: true"
@@ -973,7 +972,6 @@ if USE_SIDEKIQ
   compose << "        condition: service_healthy"
   compose << "    environment:"
   db_env.each { |line| compose << "      #{line}" }
-  compose << "      DATABASE_URL: sqlite3:db/#{app_name}_development.sqlite3" if DB_CHOICE == "SQLite"
   compose << "      REDIS_URL: redis://redis:6379/0"
   compose << "      RAILS_ENV: development"
   compose << "    stdin_open: true"
@@ -1010,7 +1008,6 @@ unless DB_CHOICE == "SQLite"
 end
 compose << "    environment:"
 db_env.each { |line| compose << "      #{line}" }
-compose << "      DATABASE_URL: sqlite3:db/#{app_name}_test.sqlite3" if DB_CHOICE == "SQLite"
 compose << "      RAILS_ENV: test"
 compose << "    profiles:"
 compose << "      - test"
@@ -1857,7 +1854,7 @@ when "MySQL"
   }
   ci_database_url = "mysql2://root:rootpassword@localhost:3306/#{app_name}_test"
 else
-  ci_database_url = "sqlite3:db/#{app_name}_test.sqlite3"
+  ci_database_url = nil # SQLite: Rails' default storage/test.sqlite3 from config/database.yml
 end
 
 ruby_job["steps"] = [
@@ -1868,7 +1865,7 @@ ruby_job["steps"] = [
     "run" => "bundle exec bundler-audit check --update\nbundle exec brakeman --no-pager\n" },
   { "name" => "Run RuboCop", "run" => "bundle exec rubocop" },
   # db:prepare: a fresh app has no db/schema.rb until its first migration (db:schema:load would fail)
-  { "name" => "Run RSpec", "env" => { "RAILS_ENV" => "test", "DATABASE_URL" => ci_database_url },
+  { "name" => "Run RSpec", "env" => { "RAILS_ENV" => "test", "DATABASE_URL" => ci_database_url }.compact,
     "run" => "bin/rails db:prepare\nbundle exec rspec\n" },
 ]
 
