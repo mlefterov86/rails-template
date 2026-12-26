@@ -101,7 +101,7 @@ In short: API Only = no HTML here; Monolith = HTML from Rails; SPA = HTML from R
 |---|---|
 | **PostgreSQL** (recommended) | The Rails standard: JSON columns, full-text search, UUIDs. Image `postgres:18`. |
 | **MySQL** | Widely used. Image `mysql:9.7` (LTS). The app connects as root (local development). |
-| **SQLite** | No database server, a file in the project. For prototypes; not for production with many users. |
+| **SQLite** | No database server, files in `storage/` (Rails' default, not in git). For prototypes; not for production with many users. |
 
 ### 3. Which base image for the development container?
 
@@ -167,7 +167,7 @@ Every generated app has:
 | **Dependabot** | `.github/dependabot.yml`: weekly update pull requests for gems, npm packages (SPA), GitHub Actions and Docker images; minor and patch updates grouped into one PR per ecosystem. CI checks every PR. See [CI and Dependabot on GitHub](#ci-and-dependabot-on-github) |
 | **Health** | `GET /health` (JSON) and Rails' `GET /up` |
 | **Docs** | `DEVELOPMENT.md`: how to run, test and work with the app in Docker |
-| **Deploy** | Kamal config (`config/deploy.yml`, needs your server details) |
+| **Deploy** | Kamal config (`config/deploy.yml`, needs your server details); `make kamal ARGS="deploy"` runs Kamal in its official Docker image, no Ruby needed |
 
 ---
 
@@ -186,16 +186,20 @@ All commands run in Docker through `make` (run `make help` in the app for the fu
 | `make audit` | Brakeman + Bundler Audit |
 | `make console` / `make db-console` / `make shell` | Rails console / database console / bash in the web container |
 | `make migrate` / `make rollback` / `make routes` / `make logs` | The usual Rails tasks and logs |
+| `make rails ARGS="..."` / `make bundle ARGS="..."` | Any Rails or Bundler command, e.g. `make rails ARGS="generate model Post title:string"`, `make bundle ARGS="add pundit"`. Generated files are RuboCop-autocorrected, so `make lint` stays clean |
+| `make npm ARGS="..."` (SPA) | Any npm command, e.g. `make npm ARGS="install dayjs"` |
+| `make kamal ARGS="..."` | Kamal deploy commands (`setup`, `deploy`, `app logs -f`, ...): see `DEVELOPMENT.md` in the app |
 | `make frontend-test` / `make frontend-lint` / `make frontend-build` (SPA) | Vitest once / ESLint / TypeScript check + Vite production build |
 | `make down-v` | Stop and **delete the volumes** (database included) |
 
 **Ports and `.env`:** `.env` is created on the first `make` command from `.env.example`, with random passwords.
 Host ports (`APP_PORT`, `DB_PORT`, `REDIS_PORT`, `VITE_PORT`) are bound to 127.0.0.1. If one is in use (for example
 by another project), the next free one is chosen and saved in `.env`, so several apps can run at the same time.
-`.env` is not in git.
+`.env` is not in git; `.env.example` is (on a new computer `make` creates `.env` from it).
 
-> The database keeps the password it was created with. If you delete `.env`, also run `make down-v` (deletes the
-> database) before `make up-d`.
+> The database keeps the password it was created with. If `.env` is gone but the database volume still exists,
+> `make` does not create a new `.env` (its new password would not match): it stops and tells you to restore the old
+> `.env`, or to run `make down-v` (deletes the database; works without `.env`) and then `make up-d`.
 
 ### CI and Dependabot on GitHub
 
@@ -259,13 +263,17 @@ follow upstream):
 | "No terminal to ask ..." | You ran it without a terminal: set the `TEMPLATE_*` variable it names, or `TEMPLATE_DEFAULTS=yes`. |
 | "Setup is incomplete, missing: ..." | An install step failed: the reason is in the output above. |
 | A port is already in use | Nothing to do: `make` picks the next free port; `make urls` shows it. |
-| Database errors after deleting `.env` | `make down-v`, then `make up-d` (the database is recreated). |
+| "There is no .env, but the database volume ... still exists" | Restore the old `.env`, or `make down-v` (deletes the database), then `make up-d`. |
+| `make test` fails after a scaffold with `references` | The generated view specs use `post: nil`; fill in the association (an rspec-rails limitation). |
 
 ---
 
 ## Known limitations
 
-- The Kamal deploy commands in `DEVELOPMENT.md` (`bundle exec kamal ...`) still expect Ruby on your computer.
+- `make kamal` was checked (`version`, `config`, SSH agent and Docker reachable) but not with a real deploy yet.
+  Load your SSH key with `ssh-add` before deploying.
+- A scaffold with `references` (e.g. `post:references`) generates view specs with `post: nil` that fail until you
+  fill in the association (rspec-rails).
 - Ruby 4.0 prints warnings from gems in the test output: "method redefined" (devise/warden, turbo-rails),
   "CGI library is removed" and an obsolete-URI warning (capybara), and one from Action View in the Monolith frontend
   smoke test. They come from upstream and do not affect the results.
