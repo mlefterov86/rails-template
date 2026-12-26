@@ -1982,7 +1982,8 @@ after_bundle do
       # Run with: bundle exec rspec spec/smoke/ --format documentation
 
       RSpec.describe "Frontend smoke test", type: :request do
-        let(:html) { ApplicationController.render(html: "", layout: "application") }
+        # inline: (not html:) — html: triggers a Ruby 4.0 warning inside Action View
+        let(:html) { ApplicationController.render(inline: "", layout: "application") }
         # Asset URLs in tags (src/href) and in the importmap JSON
         let(:asset_paths) { html.scan(%r{"(/assets/[^"]+)"}).flatten.uniq }
 
