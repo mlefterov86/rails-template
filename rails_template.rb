@@ -1054,11 +1054,22 @@ if DOCKER_SETUP
   urls << "Database: 127.0.0.1:$$(sed -n \"s/^DB_PORT=//p\" .env)" if DB_PORT_DEFAULT
   urls_recipe = urls.map { |u| "\t@echo \"#{u}\"" }.join("\n")
 
+  # SPA targets; frontend-test only with Vitest (without it package.json has no "test" script)
+  frontend_targets = []
+  if IS_SPA
+    frontend_targets << ["frontend-install", "Install npm packages", "npm install"]
+    frontend_targets << ["frontend-lint", "Run ESLint", "npm run lint"]
+    frontend_targets << ["frontend-test", "Run Vitest once", "npm test -- --run"] if USE_VITEST
+    frontend_targets << ["frontend-build", "TypeScript check + Vite production build", "npm run build"]
+  end
+  frontend_phony = frontend_targets.map { |name, _, _| " #{name}" }.join
+  frontend_recipes = frontend_targets.map { |name, desc, cmd| "\n#{name}: env ## #{desc}\n\tdocker compose run --rm vite #{cmd}\n" }.join
+
   template_file "Makefile", <<~MAKEFILE
     # Every target that uses Docker first runs bin/docker-env: it creates .env (random passwords)
     # if missing and moves a host port that is already in use to the next free one.
     .DEFAULT_GOAL := help
-    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes#{IS_SPA ? " frontend-install frontend-lint frontend-test frontend-build" : ""}
+    .PHONY: help env urls up up-d down down-v build logs shell console db-console setup migrate rollback seed test test-smoke lint lint-fix audit routes#{frontend_phony}
 
     help: ## Show this help
     \t@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\\033[36m%-20s\\033[0m %s\\n", $$1, $$2}'
@@ -1127,7 +1138,7 @@ if DOCKER_SETUP
 
     routes: env ## Print Rails routes
     \tdocker compose run --rm web bin/rails routes
-    #{IS_SPA ? "\nfrontend-install: env ## Install npm packages\n\tdocker compose run --rm vite npm install\n\nfrontend-lint: env ## Run ESLint\n\tdocker compose run --rm vite npm run lint\n\nfrontend-test: env ## Run Vitest once\n\tdocker compose run --rm vite npm test -- --run\n\nfrontend-build: env ## TypeScript check + Vite production build\n\tdocker compose run --rm vite npm run build\n" : ""}
+    #{frontend_recipes}
   MAKEFILE
 end
 
