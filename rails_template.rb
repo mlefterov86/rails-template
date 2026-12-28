@@ -837,7 +837,9 @@ template_file "Dockerfile.dev", <<~DOCKERFILE
 
   WORKDIR /app
 
-  RUN gem install bundler
+  # No `gem install bundler`: the Ruby image's default Bundler is the one that generated Gemfile.lock (same Ruby as
+  # the bootstrap image). An installed Bundler gem has a .gem file, so Bundler added its checksum to Gemfile.lock on
+  # the first `bundle check` and git showed it as modified (B39).
 
   ENV RAILS_ENV=development \\
       BUNDLE_PATH=/usr/local/bundle
