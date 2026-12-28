@@ -2091,6 +2091,157 @@ after_bundle do
   route 'get "/health", to: "health#show"'
 
   # ──────────────────────────────────────────────────────────────────────────
+  # Versioned JSON API (API and SPA apps): /api/v1, the base for shop backends (Phase 5)
+  # ──────────────────────────────────────────────────────────────────────────
+  unless IS_MONO
+    template_file "app/controllers/api/v1/base_controller.rb", <<~'RUBY'
+      # frozen_string_literal: true
+
+      module Api
+        module V1
+          # Base class for every /api/v1 controller: JSON only, no sessions or CSRF (also in an SPA app),
+          # and one error format: { "error": { "code": "...", "message": "...", "details": { ... } } }
+          class BaseController < ActionController::API
+            rescue_from ActiveRecord::RecordNotFound do |error|
+              render_error(:not_found, "not_found", "#{error.model || "Record"} not found")
+            end
+
+            rescue_from ActionController::ParameterMissing do |error|
+              render_error(:bad_request, "parameter_missing", error.message)
+            end
+
+            rescue_from ActiveRecord::RecordInvalid do |error|
+              render_error(:unprocessable_content, "validation_failed", "Validation failed",
+                           error.record.errors.to_hash)
+            end
+
+            # Unknown /api/v1 paths (the catch-all route in config/routes.rb)
+            def route_not_found
+              render_error(:not_found, "route_not_found", "No route for #{request.method} #{request.path}")
+            end
+
+            private
+
+            def render_error(status, code, message, details = nil)
+              error = { code:, message: }
+              error[:details] = details if details
+              render json: { error: }, status:
+            end
+          end
+        end
+      end
+    RUBY
+
+    template_file "app/controllers/api/v1/status_controller.rb", <<~'RUBY'
+      # frozen_string_literal: true
+
+      module Api
+        module V1
+          # GET /api/v1/status: a minimal endpoint to check the API (and an example for new controllers)
+          class StatusController < BaseController
+            def show
+              render json: { status: "ok", api_version: "v1", time: Time.current.iso8601 }
+            end
+          end
+        end
+      end
+    RUBY
+
+    route <<~'RUBY'
+      namespace :api, defaults: { format: :json } do
+        namespace :v1 do
+          get "status", to: "status#show"
+
+          # Add API routes above this line. Unknown /api/v1 paths get a JSON 404 (keep it last).
+          match "*path", to: "base#route_not_found", via: :all
+        end
+      end
+    RUBY
+
+    template_file "spec/requests/api/v1/status_spec.rb", <<~'RUBY'
+      # frozen_string_literal: true
+
+      require "rails_helper"
+
+      RSpec.describe "API v1 status", type: :request do
+        it "returns ok as JSON" do
+          get "/api/v1/status"
+
+          expect(response).to have_http_status(:ok)
+          expect(response.parsed_body).to include("status" => "ok", "api_version" => "v1")
+        end
+
+        it "answers unknown API paths with a JSON 404" do
+          get "/api/v1/no-such-thing"
+
+          expect(response).to have_http_status(:not_found)
+          expect(response.parsed_body.dig("error", "code")).to eq("route_not_found")
+        end
+      end
+    RUBY
+
+    template_file "spec/controllers/api/v1/base_controller_spec.rb", <<~'RUBY'
+      # frozen_string_literal: true
+
+      require "rails_helper"
+
+      # The JSON error format of every /api/v1 controller
+      RSpec.describe Api::V1::BaseController do
+        let(:widget_class) do
+          Class.new do
+            include ActiveModel::Model
+            attr_accessor :name
+
+            validates :name, presence: true
+
+            def self.name = "Widget"
+          end
+        end
+
+        controller do
+          def index = raise(ActiveRecord::RecordNotFound.new("missing", "Product"))
+          def show = params.require(:product)
+
+          def create
+            widget = self.class.widget_class.new
+            widget.validate
+            raise ActiveRecord::RecordInvalid, widget
+          end
+
+          class << self
+            attr_accessor :widget_class
+          end
+        end
+
+        before { controller.class.widget_class = widget_class }
+
+        it "renders 404 for a missing record" do
+          get :index
+
+          expect(response).to have_http_status(:not_found)
+          expect(response.parsed_body["error"]).to include("code" => "not_found", "message" => "Product not found")
+        end
+
+        it "renders 400 for a missing parameter" do
+          get :show, params: { id: 1 }
+
+          expect(response).to have_http_status(:bad_request)
+          expect(response.parsed_body.dig("error", "code")).to eq("parameter_missing")
+        end
+
+        it "renders 422 with the validation errors" do
+          post :create
+
+          expect(response).to have_http_status(:unprocessable_content)
+          expect(response.parsed_body["error"]).to include(
+            "code" => "validation_failed", "details" => { "name" => [ "can't be blank" ] }
+          )
+        end
+      end
+    RUBY
+  end
+
+  # ──────────────────────────────────────────────────────────────────────────
   # Smoke tests — Vitest (SPA mode only)
   # ──────────────────────────────────────────────────────────────────────────
 
@@ -2903,6 +3054,7 @@ after_bundle do
   required_files += %w[Dockerfile Dockerfile.dev docker-compose.yml Makefile] if DOCKER_SETUP
   required_files += %w[config/importmap.rb app/javascript/application.js app/assets/tailwind/application.css spec/smoke/frontend_smoke_spec.rb] if IS_MONO
   required_files += %w[package.json package-lock.json vite.config.ts eslint.config.js app/javascript/src/main.tsx] if IS_SPA
+  required_files += %w[app/controllers/api/v1/base_controller.rb app/controllers/api/v1/status_controller.rb] unless IS_MONO
   missing = required_files.reject { |f| File.exist?(f) }
   unless missing.empty?
     say "\n  ✗ Setup is incomplete, missing: #{missing.join(", ")}", :red
