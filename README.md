@@ -49,7 +49,7 @@ cd rails-template
 
 cd ~/code/my_app
 make up-d                      # creates .env, starts everything, waits until ready, prints the URLs
-make test-smoke                # 9 examples, 0 failures
+make test-smoke                # quick check: smoke tests, 0 failures
 ```
 
 The first run of `./new-app` builds the bootstrap image and takes a few minutes; later runs reuse it.
@@ -241,9 +241,9 @@ TEMPLATE_APP_TYPE="API Only" TEMPLATE_DB=PostgreSQL TEMPLATE_DEFAULTS=yes ./new-
 
 New projects start on the newest versions (decisions D-014, D-016):
 
-| What | How it is chosen | Today (2026-12-27) |
+| What | How it is chosen | Today (2026-12-29) |
 |---|---|---|
-| Ruby, Rails | latest stable, when `./new-app` runs (the bootstrap image is refreshed once a day) | Ruby 4.0.10, Rails 8.1.4.1 |
+| Ruby, Rails | latest stable, when `./new-app` runs (the bootstrap image is refreshed once a day) | Ruby 4.1.0, Rails 8.1.4.1 |
 | Node.js | latest LTS, same way | 26.15.1 |
 | PostgreSQL / MySQL / Redis | major tag set in the template (`SERVICE_IMAGES`); apps get patch releases, never a new major on their own | 19 / 9.7 LTS / 8 |
 | npm packages (SPA) | newest release within the major set in the template (`NPM_VERSIONS`) | Vite 8, React 19, React Router 8, Tailwind 4, ESLint 10, Vitest 5, ... |
@@ -286,9 +286,10 @@ images are removed at the end; the apps and logs stay in `tmp/template-test/` un
   Load your SSH key with `ssh-add` before deploying.
 - A scaffold with `references` (e.g. `post:references`) generates view specs with `post: nil` that fail until you
   fill in the association (rspec-rails).
-- Ruby 4.0 prints warnings from gems in the test output: "method redefined" (devise/warden, turbo-rails),
-  "CGI library is removed" and an obsolete-URI warning (capybara), and one from Action View in the Monolith frontend
-  smoke test. They come from upstream and do not affect the results.
+- Ruby 4.x can print warnings from gems in the test output, e.g. "method redefined" (devise/warden, turbo-rails) or
+  from capybara and Action View. They come from upstream and do not affect the results.
+- If you delete a generated app and create a new one with the same name, Docker reuses the old app's images: run
+  `make build` once in the new app (or remove the old `<name>-*` images first).
 - `npm audit` in an SPA reports moderate issues in the ESLint toolchain (development only; production dependencies:
   0, which is what CI checks).
 - The SPA production build warns about a chunk larger than 500 kB when TanStack Query devtools are included.
