@@ -255,7 +255,13 @@ A generated app records the exact versions it was created with (Ruby and Node im
 
 **Maintaining the template:** `make versions` (in this repository) lists the latest releases next to the versions in
 the template and flags new majors. Adopt a new major in the versions block at the top of `rails_template.rb` after
-testing a generated app.
+`make test-template` passes.
+
+**Testing the template:** `make test-template` generates an API, a Monolith and an SPA app and checks each one
+(start, `/health`, `/api/v1/status`, tests, lint, audit, a clean `git status`; for the SPA also the Vite proxy, CORS,
+frontend lint, Vitest and the build), then prints a PASS/FAIL table. It takes about 30-45 minutes.
+`make test-template ONLY="spa"` runs some variants only (`api monolith spa mysql sqlite`). Containers, volumes and
+images are removed at the end; the apps and logs stay in `tmp/template-test/` until `make test-template-clean`.
 
 ---
 
@@ -299,6 +305,7 @@ testing a generated app.
 | `bootstrap/new_app.rb` | Runs in the container: the first questions and `rails new` |
 | `rails_template.rb` | The Rails application template: the rest of the questions and the whole setup; versions block at the top |
 | `Makefile`, `scripts/versions.rb` | `make versions`: latest releases next to the template's versions |
+| `scripts/test_template.sh` | `make test-template`: generates apps and checks that they work |
 
 ## License
 
