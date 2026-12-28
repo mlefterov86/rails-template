@@ -2718,6 +2718,7 @@ after_bundle do
   readme << "## Project layout"
   readme << ""
   readme << "- `app/`, `config/`, `db/`: the Rails application"
+  readme << "- `app/controllers/api/v1/`: the JSON API (`BaseController` with the error format, example `GET /api/v1/status`)" unless IS_MONO
   readme << "- `app/javascript/src/`: the React app (entry `main.tsx`, routes in `App.tsx`)" if IS_SPA
   readme << "- `app/views/`, `app/javascript/controllers/`, `app/assets/tailwind/`: pages, Stimulus controllers, Tailwind" if IS_MONO
   readme << "- `spec/`: RSpec tests (`spec/smoke/` checks the setup)"
@@ -3018,6 +3019,35 @@ after_bundle do
 
     ---
 
+    #{IS_MONO ? "" : <<~API_SECTION}
+    ## JSON API (/api/v1)
+
+    Controllers live in `app/controllers/api/v1/` and inherit `Api::V1::BaseController` (JSON only, no sessions or
+    CSRF). Routes go into the `namespace :api` / `namespace :v1` block in `config/routes.rb`, above the catch-all.
+
+    ```bash
+    make rails ARGS="generate controller api/v1/products index show --parent=Api::V1::BaseController"
+    ```
+
+    The generator adds its routes in their own `namespace :api` block at the top of `config/routes.rb`, which comes
+    before the catch-all, so they work as they are. Errors have one format:
+
+    ```json
+    { "error": { "code": "validation_failed", "message": "Validation failed", "details": { "name": ["can't be blank"] } } }
+    ```
+
+    | Case | Status | `code` |
+    |---|---|---|
+    | `ActiveRecord::RecordNotFound` (e.g. `Product.find`) | 404 | `not_found` |
+    | `params.require(...)` missing | 400 | `parameter_missing` |
+    | `save!` / `create!` with invalid data | 422 | `validation_failed` (+ `details`) |
+    | Unknown `/api/v1/...` path | 404 | `route_not_found` |
+
+    Examples: `GET /api/v1/status`; tests in `spec/requests/api/v1/` and `spec/controllers/api/v1/`.
+
+    ---
+
+    API_SECTION
     ## Production deployment (Kamal)
 
     Kamal runs in its official Docker image through `make kamal ARGS="..."` (no Ruby needed on your computer; the

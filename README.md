@@ -166,6 +166,7 @@ Every generated app has:
 | **CI** | GitHub Actions (`.github/workflows/ci.yml`, checked for valid YAML when the app is created), on every push and pull request to `main`/`develop`, **daily at 05:00 UTC** and on demand ("Run workflow"): Bundler Audit + Brakeman, RuboCop, RSpec; for an SPA also `npm audit`, ESLint, `npm run build`, Prettier and Vitest (when chosen) |
 | **Dependabot** | `.github/dependabot.yml`: weekly update pull requests for gems, npm packages (SPA), GitHub Actions and Docker images; minor and patch updates grouped into one PR per ecosystem. CI checks every PR. See [CI and Dependabot on GitHub](#ci-and-dependabot-on-github) |
 | **Health** | `GET /health` (JSON) and Rails' `GET /up` |
+| **JSON API** (API and SPA) | `/api/v1` with `Api::V1::BaseController` (JSON only, no sessions/CSRF) and one error format, `{"error": {"code", "message", "details"}}`: 404 not found, 400 missing parameter, 422 validation errors, JSON 404 for unknown `/api/v1` paths; example `GET /api/v1/status`; request and controller specs. New endpoint: `make rails ARGS="generate controller api/v1/products index --parent=Api::V1::BaseController"` |
 | **Docs** | `DEVELOPMENT.md`: how to run, test and work with the app in Docker |
 | **Deploy** | Kamal config (`config/deploy.yml`, needs your server details); `make kamal ARGS="deploy"` runs Kamal in its official Docker image, no Ruby needed |
 
