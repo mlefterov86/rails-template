@@ -1627,6 +1627,16 @@ if DOCKER_SETUP
     set -e
     cd "$(dirname "$0")/.."
 
+    # Working docs (git-ignored): create missing ones from their initial state in docs/templates/ (in git)
+    for template in docs/templates/*.md; do
+      [ -f "$template" ] || continue
+      doc="docs/$(basename "$template")"
+      if [ ! -f "$doc" ]; then
+        cp "$template" "$doc"
+        echo "Created $doc from $template."
+      fi
+    done
+
     get_var() { sed -n "s/^$1=//p" .env | tail -n 1; }
     set_var() {
       awk -v k="$1" -v v="$2" 'BEGIN { FS = OFS = "=" } $1 == k { print k "=" v; next } { print }' .env > .env.tmp
@@ -2735,13 +2745,172 @@ after_bundle do
   readme << ""
   readme << "## More"
   readme << ""
-  readme << "[DEVELOPMENT.md](DEVELOPMENT.md): the full developer guide (Docker services, database, testing, deployment)."
+  readme << "- [DEVELOPMENT.md](DEVELOPMENT.md): the full developer guide (Docker services, database, testing, deployment)."
+  readme << "- [AGENTS.md](AGENTS.md): instructions for AI coding agents (Claude Code reads it through CLAUDE.md)."
+  readme << "- `docs/`: the working notes (plan, phases, decisions, session log): local, not in git; their initial state is"
+  readme << "  in `docs/templates/` and `make` creates missing ones from it."
   readme << ""
-  readme << "> `.env` is created once by `make` and is not in git. The database keeps the password it was created with:"
-  readme << "> if you delete `.env`, also run `make down-v` (deletes the database) before `make up-d`."
+  readme << "> `.env` is created by `make` and is not in git. The database keeps the password it was created with: if"
+  readme << "> `.env` is gone, `make` stops and explains (restore it, or `make down-v` to delete the database)."
   readme << ""
   readme << "Generated with rails_template.rb on #{Time.now.strftime("%Y-%m-%d")}."
   template_file "README.md", readme.join("\n") + "\n"
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # AGENTS.md + CLAUDE.md and the working docs (decisions D-007, D-017)
+  # ──────────────────────────────────────────────────────────────────────────
+  # AGENTS.md: project instructions for AI coding agents (cross-tool convention), committed. CLAUDE.md imports it.
+  # docs/*.md: working notes, git-ignored; their initial state is committed in docs/templates/ and bin/docker-env
+  # (run by make) recreates missing ones from it.
+  today = Time.now.strftime("%Y-%m-%d")
+  frontend_checks = IS_SPA ? ", `make frontend-lint`#{USE_VITEST ? ", `make frontend-test`" : ""}" : ""
+
+  agents = []
+  agents << "# AGENTS.md"
+  agents << ""
+  agents << "Instructions for AI coding agents working on this project (Claude Code reads them through `CLAUDE.md`)."
+  agents << "Keep them about the project; personal preferences (language, git habits) belong in your own user settings."
+  agents << ""
+  agents << "## Project"
+  agents << ""
+  agents << "#{app_title}: #{stack}, with #{DB_CHOICE}. Created with rails_template.rb on #{today}"
+  agents << "(Ruby #{CURRENT_RUBY_VERSION}, Rails #{CURRENT_RAILS_VERSION}#{IS_SPA ? ", Node.js #{node_version}" : ""})."
+  agents << "Included: #{extras.join(", ")}." unless extras.empty?
+  agents << "What the project is for, its scope and its phases: `docs/plan.md` and `docs/phases.md`."
+  agents << ""
+  agents << "## Rules"
+  agents << ""
+  agents << "- **Everything runs in Docker through `make`** (`make help` lists the commands); nothing is installed on the"
+  agents << "  host. Use `make rails ARGS=\"...\"`, `make bundle ARGS=\"...\"`#{IS_SPA ? ", `make npm ARGS=\"...\"`" : ""} instead of running"
+  agents << "  `bin/rails`, `bundle`#{IS_SPA ? ", `npm`" : ""} on the host."
+  agents << "- **Before every commit:** `make test`, `make lint`#{frontend_checks} pass. `make audit` before a release."
+  agents << "- **Small commits**, each with a short subject and a body that says what changed and why."
+  agents << "- **New code comes with tests** (RSpec in `spec/`#{IS_SPA && USE_VITEST ? ", Vitest next to the React code in `app/javascript/src/`" : ""})."
+  unless IS_MONO
+    agents << "- **JSON API:** controllers in `app/controllers/api/v1/` inherit `Api::V1::BaseController` and use its error format"
+    agents << "  (see the \"JSON API\" section of DEVELOPMENT.md)."
+  end
+  agents << "- **Secrets** (passwords, keys, tokens) only in `.env` (git-ignored) or Rails credentials: never in git or logs."
+  agents << "- **Verify before saying it works:** run the relevant `make` command and report what was checked."
+  agents << ""
+  agents << "## Docs and when to update them"
+  agents << ""
+  agents << "The working docs in `docs/` are local (git-ignored). Their initial state is in `docs/templates/` (in git);"
+  agents << "`make` recreates a missing one from it. Never commit `docs/*.md`."
+  agents << ""
+  agents << "| File | Purpose | Update |"
+  agents << "|---|---|---|"
+  agents << "| `docs/session_log.md` | Where each session stopped: \"How to continue\", then entries newest first (Done, Where we stopped, Next) | After every finished task; finish the entry at the end of a session. **Read its latest entry first when starting.** |"
+  agents << "| `docs/phases.md` | Phases with status and checkbox steps, bugs and follow-ups | Check off steps when done; add new ones as they come up |"
+  agents << "| `docs/decisions.md` | Index table (newest first) + Decision / Why / Alternatives / Consequences | When something is decided or changed; never delete, mark \"Replaced by D-xxx\" |"
+  agents << "| `docs/plan.md` | Goal, scope, architecture, stack | When the goal, scope or architecture changes |"
+  agents << ""
+  agents << "- Record bugs, limitations and follow-ups in the docs when they are found, not only in chat or commit messages."
+  agents << ""
+  agents << "## Structure"
+  agents << ""
+  agents << "- `app/`, `config/`, `db/`, `spec/`: the Rails application and its RSpec tests"
+  agents << "- `app/controllers/api/v1/`: the JSON API" unless IS_MONO
+  agents << "- `app/javascript/src/`: the React + TypeScript app (Vite)" if IS_SPA
+  agents << "- `app/views/`, `app/javascript/controllers/`, `app/assets/tailwind/`: pages, Stimulus, Tailwind" if IS_MONO
+  agents << "- `docker-compose.yml`, `Dockerfile.dev`, `Makefile`, `bin/docker-env`: local development in Docker"
+  agents << "- `Dockerfile`, `config/deploy.yml`, `.kamal/`: production image and Kamal deploy"
+  agents << "- `.github/`: CI workflow and Dependabot"
+  agents << "- `README.md` (overview), `DEVELOPMENT.md` (developer guide), `docs/` (working notes)"
+  template_file "AGENTS.md", agents.join("\n") + "\n"
+
+  template_file "CLAUDE.md", <<~MD
+    # CLAUDE.md
+
+    The project instructions live in AGENTS.md (shared with other AI coding tools):
+
+    @AGENTS.md
+  MD
+
+  docs_templates = {
+    "plan.md" => <<~MD,
+      # Plan
+
+      ## Goal
+      (What this application is for and who uses it: fill in.)
+
+      ## Scope
+      - In scope: (fill in)
+      - Not in scope: (fill in)
+
+      ## Stack
+      - #{stack}, #{DB_CHOICE}
+      - Ruby #{CURRENT_RUBY_VERSION}, Rails #{CURRENT_RAILS_VERSION}#{IS_SPA ? ", Node.js #{node_version}" : ""}
+      #{extras.empty? ? "" : "- Included: #{extras.join(", ")}"}
+      - Everything runs in Docker (`make help`); CI on GitHub Actions; Kamal for deploys
+    MD
+    "phases.md" => <<~MD,
+      # Phases
+
+      Status: ✅ done · 🔄 in progress · ⏳ waiting · ⬜ not started
+
+      | Phase | Status |
+      |---|---|
+      | 0. Project setup | 🔄 |
+      | 1. (first feature: fill in) | ⬜ |
+
+      ## Phase 0: Project setup
+      - [x] Created with rails_template.rb (#{today})
+      - [ ] `make up-d` and `make test-smoke` pass on this machine
+      - [ ] Goal and scope written in `docs/plan.md`
+      - [ ] GitHub repository: push, CI green, Dependabot security updates switched on (Settings → Code security)
+
+      ## Phase 1: (fill in)
+    MD
+    "decisions.md" => <<~MD,
+      # Decisions
+
+      Newest first. Never delete a decision: mark it "Replaced by D-xxx" and add a new one.
+
+      | ID | Date | Status | Decision |
+      |---|---|---|---|
+      | D-001 | #{today} | Accepted | Stack: #{stack}, #{DB_CHOICE} (created with rails_template.rb) |
+
+      ---
+
+      ### D-001: Stack (#{today})
+      - **Decision:** #{stack}, #{DB_CHOICE}#{extras.empty? ? "" : "; included: #{extras.join(", ")}"}.
+      - **Why:** (fill in)
+      - **Alternatives:** (fill in)
+      - **Consequences:** development in Docker only (`make`), see AGENTS.md.
+    MD
+    "session_log.md" => <<~MD,
+      # Session log
+
+      Where each working session stopped. Newest entry first.
+
+      How to continue after a break:
+      1. `make up-d` (prints the URLs), then read the latest entry below, `docs/phases.md` and `docs/plan.md`.
+      2. Rules: AGENTS.md. Developer guide: DEVELOPMENT.md.
+
+      ---
+
+      ## #{today}
+
+      **Done**
+      - Project created with rails_template.rb: #{stack}, #{DB_CHOICE}.
+
+      **Where we stopped:** fresh project.
+
+      **Next**
+      - `make up-d`, `make test-smoke`; write the goal and scope in `docs/plan.md`.
+    MD
+  }
+  docs_templates.each do |name, content|
+    template_file "docs/templates/#{name}", content
+    template_file "docs/#{name}", content
+  end
+
+  append_to_file ".gitignore", <<~TEXT
+
+    # Working docs: local only (their initial state is in docs/templates/, which is in git)
+    /docs/*.md
+  TEXT
 
   template_file "DEVELOPMENT.md", <<~MD
     # #{app_title} — Developer Guide
@@ -3077,7 +3246,9 @@ after_bundle do
   # so check the key files and that the app boots, and stop loudly if not.
   # ──────────────────────────────────────────────────────────────────────────
   required_files = %w[
-    Gemfile.lock config/database.yml .rubocop.yml .env.example README.md DEVELOPMENT.md
+    Gemfile.lock config/database.yml .rubocop.yml .env.example README.md DEVELOPMENT.md AGENTS.md CLAUDE.md
+    docs/templates/plan.md docs/templates/phases.md docs/templates/decisions.md docs/templates/session_log.md
+    docs/plan.md docs/phases.md docs/decisions.md docs/session_log.md
     spec/rails_helper.rb spec/smoke/rails_smoke_spec.rb app/controllers/health_controller.rb
     .github/workflows/ci.yml .github/dependabot.yml
   ]
@@ -3094,6 +3265,16 @@ after_bundle do
 
   if File.read("README.md").include?("This README would normally document")
     say "\n  ✗ README.md is still the Rails placeholder.", :red
+    exit 1
+  end
+
+  # Working docs local, their templates and AGENTS.md/CLAUDE.md in git (decision D-017)
+  docs_ok = %w[plan phases decisions session_log].all? do |doc|
+    system("git", "check-ignore", "-q", "docs/#{doc}.md") &&
+      !system("git", "check-ignore", "-q", "docs/templates/#{doc}.md")
+  end
+  unless docs_ok && !system("git", "check-ignore", "-q", "AGENTS.md") && !system("git", "check-ignore", "-q", "CLAUDE.md")
+    say "\n  ✗ docs/*.md must be git-ignored, docs/templates/*.md, AGENTS.md and CLAUDE.md must not.", :red
     exit 1
   end
 
